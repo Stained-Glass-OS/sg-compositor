@@ -384,19 +384,68 @@ handle_pointer_destroy(struct wl_listener *listener, void *data)
 	update_capabilities(seat);
 }
 
-/* ---- scrolling direction (Settings > Mouse / Touchpad) ----------------------
+/* ---- Settings > Mouse, Touchpad and Typing --------------------------------
  * $XDG_CONFIG_HOME/stained-glass/input.conf, written by sg-settingsctl:
  *   natural_mouse=0|1      a mouse's wheel: content moves with the finger
  *   natural_touchpad=0|1   two fingers on a touchpad, likewise
- * Both off unless chosen (David 2026-11-13: "natural scrolling should not be
- * default"), whatever a device's own default. Applied to each mouse and
- * touchpad as it comes, and to all of them again within a second of the
- * file changing. */
+ *   mouse_speed=1..20      Windows' mouse speed (SPI_SETMOUSESPEED, 10 the
+ *                          middle): libinput's pointer acceleration speed
+ *   touchpad_speed=1..20   the same for touchpads
+ *   touchpad=0|1           the touchpad on (Settings > Touchpad's switch)
+ *   touchpad_with_mouse=0|1  left on while a mouse is connected
+ *   tap=0|1                tap with a finger to click (two to right-click)
+ *   tap_drag=0|1           tap twice and drag
+ *   two_finger_scroll=0|1  drag two fingers to scroll
+ *   repeat_delay=ms, repeat_rate=per second   a held key (Settings > Typing,
+ *                          Windows' KeyboardDelay/KeyboardSpeed)
+ * Natural scrolling is off unless chosen (David 2026-11-13: "natural
+ * scrolling should not be default"), whatever a device's own default. A
+ * touchpad taps to click unless that is turned off, as Windows' touchpads do
+ * (libinput's own default is off). Applied to each device as it comes, and to
+ * all of them again within a second of the file changing. */
+#define REPEAT_RATE_DEFAULT 25
+#define REPEAT_DELAY_DEFAULT 600
 static struct {
 	bool natural_mouse, natural_touchpad;
+	int mouse_speed, touchpad_speed;
+	bool touchpad, touchpad_with_mouse, tap, tap_drag, two_finger_scroll;
+	int repeat_delay, repeat_rate;
 	struct timespec seen;
 	bool had;
-} input_conf;
+	unsigned generation, applied; /* reads of the file, and the one every device has */
+} input_conf = {
+	.mouse_speed = 10,
+	.touchpad_speed = 10,
+	.touchpad = true,
+	.touchpad_with_mouse = true,
+	.tap = true,
+	.tap_drag = true,
+	.two_finger_scroll = true,
+	.repeat_delay = REPEAT_DELAY_DEFAULT,
+	.repeat_rate = REPEAT_RATE_DEFAULT,
+};
+
+static void
+input_conf_defaults(void)
+{
+	input_conf.natural_mouse = input_conf.natural_touchpad = false;
+	input_conf.mouse_speed = input_conf.touchpad_speed = 10;
+	input_conf.touchpad = input_conf.touchpad_with_mouse = true;
+	input_conf.tap = input_conf.tap_drag = input_conf.two_finger_scroll = true;
+	input_conf.repeat_delay = REPEAT_DELAY_DEFAULT;
+	input_conf.repeat_rate = REPEAT_RATE_DEFAULT;
+}
+
+static int
+conf_int(const char *v, int lo, int hi, int def)
+{
+	char *end;
+	long n = strtol(v, &end, 10);
+	if (end == v || n < lo || n > hi) {
+		return def;
+	}
+	return (int) n;
+}
 
 static bool
 read_input_conf(void)
@@ -416,7 +465,10 @@ read_input_conf(void)
 	if (stat(path, &st) != 0) {
 		bool changed = input_conf.had;
 		input_conf.had = false;
-		input_conf.natural_mouse = input_conf.natural_touchpad = false;
+		input_conf_defaults();
+		if (changed) {
+			input_conf.generation++;
+		}
 		return changed;
 	}
 	if (input_conf.had && st.st_mtim.tv_sec == input_conf.seen.tv_sec && st.st_mtim.tv_nsec == input_conf.seen.tv_nsec) {
@@ -424,13 +476,37 @@ read_input_conf(void)
 	}
 	input_conf.seen = st.st_mtim;
 	input_conf.had = true;
-	input_conf.natural_mouse = input_conf.natural_touchpad = false;
+	input_conf.generation++;
+	input_conf_defaults();
 	if ((f = fopen(path, "r"))) {
 		while (fgets(line, sizeof(line), f)) {
-			if (!strncmp(line, "natural_mouse=", 14)) {
-				input_conf.natural_mouse = atoi(line + 14) == 1;
-			} else if (!strncmp(line, "natural_touchpad=", 17)) {
-				input_conf.natural_touchpad = atoi(line + 17) == 1;
+			char *v = strchr(line, '=');
+			if (!v) {
+				continue;
+			}
+			*v++ = 0;
+			if (!strcmp(line, "natural_mouse")) {
+				input_conf.natural_mouse = atoi(v) == 1;
+			} else if (!strcmp(line, "natural_touchpad")) {
+				input_conf.natural_touchpad = atoi(v) == 1;
+			} else if (!strcmp(line, "mouse_speed")) {
+				input_conf.mouse_speed = conf_int(v, 1, 20, 10);
+			} else if (!strcmp(line, "touchpad_speed")) {
+				input_conf.touchpad_speed = conf_int(v, 1, 20, 10);
+			} else if (!strcmp(line, "touchpad")) {
+				input_conf.touchpad = atoi(v) != 0;
+			} else if (!strcmp(line, "touchpad_with_mouse")) {
+				input_conf.touchpad_with_mouse = atoi(v) != 0;
+			} else if (!strcmp(line, "tap")) {
+				input_conf.tap = atoi(v) != 0;
+			} else if (!strcmp(line, "tap_drag")) {
+				input_conf.tap_drag = atoi(v) != 0;
+			} else if (!strcmp(line, "two_finger_scroll")) {
+				input_conf.two_finger_scroll = atoi(v) != 0;
+			} else if (!strcmp(line, "repeat_delay")) {
+				input_conf.repeat_delay = conf_int(v, 100, 2000, REPEAT_DELAY_DEFAULT);
+			} else if (!strcmp(line, "repeat_rate")) {
+				input_conf.repeat_rate = conf_int(v, 1, 60, REPEAT_RATE_DEFAULT);
 			}
 		}
 		fclose(f);
@@ -439,7 +515,20 @@ read_input_conf(void)
 	 * set to, when one scrolls the wrong way) */
 	fprintf(stderr, "sg-compositor: input.conf: natural scrolling mouse=%d touchpad=%d\n", input_conf.natural_mouse,
 		input_conf.natural_touchpad);
+	fprintf(stderr,
+		"sg-compositor: input.conf: speed mouse=%d touchpad=%d; touchpad=%d with-mouse=%d tap=%d tap-drag=%d "
+		"two-finger-scroll=%d; repeat delay=%d rate=%d\n",
+		input_conf.mouse_speed, input_conf.touchpad_speed, input_conf.touchpad, input_conf.touchpad_with_mouse,
+		input_conf.tap, input_conf.tap_drag, input_conf.two_finger_scroll, input_conf.repeat_delay,
+		input_conf.repeat_rate);
 	return true;
+}
+
+/* Windows' 1..20 (10 the middle) as libinput's -1..1 */
+static double
+accel_speed(int windows)
+{
+	return (windows - 10) / 10.0;
 }
 
 static void
@@ -451,17 +540,82 @@ apply_input_conf(struct wlr_input_device *device)
 	if (!wlr_input_device_is_libinput(device) || !(li = wlr_libinput_get_device_handle(device))) {
 		return;
 	}
-	if (!libinput_device_config_scroll_has_natural_scroll(li)) {
+	touchpad = libinput_device_config_tap_get_finger_count(li) > 0;
+	if (libinput_device_config_scroll_has_natural_scroll(li)) {
+		natural = touchpad ? input_conf.natural_touchpad : input_conf.natural_mouse;
+#ifdef SG_MUTANT_DEVICE_DEFAULT_SCROLL
+		natural = libinput_device_config_scroll_get_default_natural_scroll_enabled(li);
+#endif
+		libinput_device_config_scroll_set_natural_scroll_enabled(li, natural);
+		fprintf(stderr, "sg-compositor: input: %s (%s) natural scrolling %s\n", libinput_device_get_name(li),
+			touchpad ? "touchpad" : "mouse", natural ? "on" : "off");
+	}
+	if (libinput_device_config_accel_is_available(li)) {
+		int speed = touchpad ? input_conf.touchpad_speed : input_conf.mouse_speed;
+#ifdef SG_MUTANT_NO_POINTER_SPEED
+		speed = 10 + 0 * accel_speed(speed);
+#else
+		libinput_device_config_accel_set_speed(li, accel_speed(speed));
+#endif
+		fprintf(stderr, "sg-compositor: input: %s (%s) pointer speed %d (accel %.2f)\n", libinput_device_get_name(li),
+			touchpad ? "touchpad" : "mouse", speed, libinput_device_config_accel_get_speed(li));
+	}
+	if (!touchpad) {
 		return;
 	}
-	touchpad = libinput_device_config_tap_get_finger_count(li) > 0;
-	natural = touchpad ? input_conf.natural_touchpad : input_conf.natural_mouse;
-#ifdef SG_MUTANT_DEVICE_DEFAULT_SCROLL
-	natural = libinput_device_config_scroll_get_default_natural_scroll_enabled(li);
+#ifndef SG_MUTANT_LIBINPUT_TAP_DEFAULT
+	libinput_device_config_tap_set_enabled(li, input_conf.tap ? LIBINPUT_CONFIG_TAP_ENABLED : LIBINPUT_CONFIG_TAP_DISABLED);
 #endif
-	libinput_device_config_scroll_set_natural_scroll_enabled(li, natural);
-	fprintf(stderr, "sg-compositor: input: %s (%s) natural scrolling %s\n", libinput_device_get_name(li),
-		touchpad ? "touchpad" : "mouse", natural ? "on" : "off");
+	libinput_device_config_tap_set_drag_enabled(li, input_conf.tap_drag ? LIBINPUT_CONFIG_DRAG_ENABLED
+									    : LIBINPUT_CONFIG_DRAG_DISABLED);
+	if (libinput_device_config_scroll_get_methods(li) & LIBINPUT_CONFIG_SCROLL_2FG) {
+		libinput_device_config_scroll_set_method(li, input_conf.two_finger_scroll ? LIBINPUT_CONFIG_SCROLL_2FG
+											  : LIBINPUT_CONFIG_SCROLL_NO_SCROLL);
+	}
+	{
+		uint32_t modes = libinput_device_config_send_events_get_modes(li), mode = LIBINPUT_CONFIG_SEND_EVENTS_ENABLED;
+		if (!input_conf.touchpad && (modes & LIBINPUT_CONFIG_SEND_EVENTS_DISABLED)) {
+			mode = LIBINPUT_CONFIG_SEND_EVENTS_DISABLED;
+		} else if (!input_conf.touchpad_with_mouse && (modes & LIBINPUT_CONFIG_SEND_EVENTS_DISABLED_ON_EXTERNAL_MOUSE)) {
+			mode = LIBINPUT_CONFIG_SEND_EVENTS_DISABLED_ON_EXTERNAL_MOUSE;
+		}
+		libinput_device_config_send_events_set_mode(li, mode);
+	}
+	fprintf(stderr, "sg-compositor: input: %s touchpad tap %s, tap-drag %s, two-finger scroll %s, %s\n",
+		libinput_device_get_name(li),
+		libinput_device_config_tap_get_enabled(li) == LIBINPUT_CONFIG_TAP_ENABLED ? "on" : "off",
+		libinput_device_config_tap_get_drag_enabled(li) == LIBINPUT_CONFIG_DRAG_ENABLED ? "on" : "off",
+		libinput_device_config_scroll_get_method(li) == LIBINPUT_CONFIG_SCROLL_2FG ? "on" : "off",
+		libinput_device_config_send_events_get_mode(li) == LIBINPUT_CONFIG_SEND_EVENTS_ENABLED ? "enabled"
+		: libinput_device_config_send_events_get_mode(li) == LIBINPUT_CONFIG_SEND_EVENTS_DISABLED
+			? "disabled"
+			: "off while a mouse is connected");
+}
+
+/* a held key's repeat, for every keyboard of the console (a virtual one --
+ * Remote Desktop's -- repeats as its own side does) */
+static void
+apply_keyboard_conf(struct cg_seat *seat)
+{
+	struct cg_keyboard *kb;
+	struct cg_keyboard_group *group;
+	int rate = input_conf.repeat_rate, delay = input_conf.repeat_delay;
+
+#ifdef SG_MUTANT_FIXED_REPEAT
+	rate = REPEAT_RATE_DEFAULT;
+	delay = REPEAT_DELAY_DEFAULT;
+#endif
+	wl_list_for_each (kb, &seat->keyboards, link) {
+		if (!kb->is_virtual) {
+			wlr_keyboard_set_repeat_info(kb->keyboard, rate, delay);
+		}
+	}
+	wl_list_for_each (group, &seat->keyboard_groups, link) {
+		if (!group->is_virtual) {
+			wlr_keyboard_set_repeat_info(&group->wlr_group->keyboard, rate, delay);
+		}
+	}
+	fprintf(stderr, "sg-compositor: input: keyboard repeat delay %d ms, rate %d per second\n", delay, rate);
 }
 
 static int
@@ -473,10 +627,14 @@ input_conf_tick(void *data)
 #ifdef SG_MUTANT_INPUTCONF_ONCE
 	return 0;
 #endif
-	if (read_input_conf()) {
+	read_input_conf();
+	/* (a device that came since may have read the file first) */
+	if (input_conf.applied != input_conf.generation) {
+		input_conf.applied = input_conf.generation;
 		wl_list_for_each (pointer, &seat->pointers, link) {
 			apply_input_conf(&pointer->pointer->base);
 		}
+		apply_keyboard_conf(seat);
 	}
 	wl_event_source_timer_update(seat->input_conf_timer, 1000);
 	return 0;
@@ -1098,7 +1256,12 @@ handle_new_keyboard(struct cg_seat *seat, struct wlr_keyboard *keyboard, bool vi
 
 	xkb_keymap_unref(keymap);
 	xkb_context_unref(context);
-	wlr_keyboard_set_repeat_info(keyboard, 25, 600);
+	read_input_conf();
+	if (virtual) {
+		wlr_keyboard_set_repeat_info(keyboard, REPEAT_RATE_DEFAULT, REPEAT_DELAY_DEFAULT);
+	} else {
+		wlr_keyboard_set_repeat_info(keyboard, input_conf.repeat_rate, input_conf.repeat_delay);
+	}
 
 	struct cg_keyboard *kb = calloc(1, sizeof(*kb));
 	if (kb) {
