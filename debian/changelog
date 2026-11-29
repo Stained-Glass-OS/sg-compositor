@@ -1,3 +1,14 @@
+sg-compositor (0.2.0+sg88) unstable; urgency=medium
+
+  * Settings > Mouse's primary button for every program (settings2, ledger
+    i1123): input.conf left_handed=1 puts each mouse and touchpad in
+    libinput's left-handed mode, so Linux programs swap too; Windows programs
+    take the buttons as they come (Wine never swapped the button messages, only
+    reported SM_SWAPBUTTON). test/inputprefs-gate.sh: 2 new checks (mutant
+    SG_MUTANT_NO_LEFT_HANDED).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Sat, 28 Nov 2026 15:37:20 -0800
+
 sg-compositor (0.2.0+sg87) unstable; urgency=medium
 
   * make test-inputprefs runs test/inputprefs-gate.sh (QA VM, as root; it

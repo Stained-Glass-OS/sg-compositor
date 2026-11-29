@@ -10,7 +10,9 @@
 # Runs as root in a QA VM (uinput, libinput on the console), never on a person's desktop.
 # SG_PREBUILT names a directory with a prebuilt uinput-devices (a VM without a compiler).
 # Mutants (build defines): SG_MUTANT_NO_POINTER_SPEED, SG_MUTANT_LIBINPUT_TAP_DEFAULT,
-# SG_MUTANT_FIXED_REPEAT, SG_MUTANT_INPUTCONF_ONCE.
+# SG_MUTANT_FIXED_REPEAT, SG_MUTANT_INPUTCONF_ONCE, SG_MUTANT_NO_LEFT_HANDED.
+#   - left_handed=1 (Settings > Mouse, primary button Right): libinput's left-handed mode on the
+#     mouse and the touchpad -- every program's buttons swap, Linux ones too
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 COMP="${SG_COMPOSITOR_BIN:-$HERE/build/sg-compositor}"
@@ -39,7 +41,9 @@ grep -q 'SG Gate Touchpad touchpad tap on' "$T/log" && pass "nothing chosen: the
     || fail "the touchpad's tapping by default: $(grep 'Touchpad touchpad' "$T/log" | tail -1)"
 grep -q 'SG Gate Mouse (mouse) pointer speed 10 (accel 0.00)' "$T/log" && pass "nothing chosen: the mouse's speed is the middle (accel 0)" \
     || fail "mouse speed by default: $(grep 'Mouse (mouse) pointer' "$T/log" | tail -1)"
-printf 'mouse_speed=15\ntouchpad_speed=5\ntap=0\ntap_drag=0\nrepeat_delay=250\nrepeat_rate=30\n' > "$T/cfg/stained-glass/input.conf"
+grep -q 'SG Gate Mouse (mouse) left-handed on' "$T/log" && fail "nothing chosen, yet the mouse is left-handed" \
+    || pass "nothing chosen: the mouse is right-handed"
+printf 'mouse_speed=15\ntouchpad_speed=5\ntap=0\ntap_drag=0\nrepeat_delay=250\nrepeat_rate=30\nleft_handed=1\n' > "$T/cfg/stained-glass/input.conf"
 waitlog 'pointer speed 15 (accel 0.50)' && pass "mouse_speed=15: the mouse's acceleration is 0.50" \
     || fail "mouse speed 15: $(grep 'Mouse (mouse) pointer' "$T/log" | tail -1)"
 waitlog 'SG Gate Touchpad (touchpad) pointer speed 5 (accel -0.50)' && pass "touchpad_speed=5: the touchpad's acceleration is -0.50" \
@@ -48,5 +52,8 @@ waitlog 'SG Gate Touchpad touchpad tap off, tap-drag off' && pass "tap=0 tap_dra
     || fail "tap off: $(grep 'Touchpad touchpad' "$T/log" | tail -1)"
 waitlog 'keyboard repeat delay 250 ms, rate 30 per second' && pass "repeat_delay=250 repeat_rate=30 reach the keyboards" \
     || fail "repeat: $(grep 'keyboard repeat' "$T/log" | tail -1)"
+waitlog 'SG Gate Mouse (mouse) left-handed on' && waitlog 'SG Gate Touchpad (touchpad) left-handed on' \
+    && pass "left_handed=1: the mouse's and the touchpad's buttons swap (libinput left-handed)" \
+    || fail "left-handed: $(grep 'left-handed' "$T/log" | tail -2 | tr '\n' '|')"
 [ "${KEEP:-}" ] && cp "$T/log" /var/tmp/inputprefs.log
 exit $RC

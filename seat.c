@@ -398,6 +398,11 @@ handle_pointer_destroy(struct wl_listener *listener, void *data)
  *   two_finger_scroll=0|1  drag two fingers to scroll
  *   repeat_delay=ms, repeat_rate=per second   a held key (Settings > Typing,
  *                          Windows' KeyboardDelay/KeyboardSpeed)
+ *   left_handed=0|1        the right button is the primary one (Settings > Mouse,
+ *                          Windows' SwapMouseButtons): for every program, Linux
+ *                          ones too -- libinput's left-handed mode on each mouse
+ *                          and touchpad (Windows programs take the buttons as they
+ *                          come; Wine never swapped the button messages itself)
  * Natural scrolling is off unless chosen (David 2026-11-13: "natural
  * scrolling should not be default"), whatever a device's own default. A
  * touchpad taps to click unless that is turned off, as Windows' touchpads do
@@ -410,6 +415,7 @@ static struct {
 	int mouse_speed, touchpad_speed;
 	bool touchpad, touchpad_with_mouse, tap, tap_drag, two_finger_scroll;
 	int repeat_delay, repeat_rate;
+	bool left_handed;
 	struct timespec seen;
 	bool had;
 	unsigned generation, applied; /* reads of the file, and the one every device has */
@@ -434,6 +440,7 @@ input_conf_defaults(void)
 	input_conf.tap = input_conf.tap_drag = input_conf.two_finger_scroll = true;
 	input_conf.repeat_delay = REPEAT_DELAY_DEFAULT;
 	input_conf.repeat_rate = REPEAT_RATE_DEFAULT;
+	input_conf.left_handed = false;
 }
 
 static int
@@ -507,6 +514,8 @@ read_input_conf(void)
 				input_conf.repeat_delay = conf_int(v, 100, 2000, REPEAT_DELAY_DEFAULT);
 			} else if (!strcmp(line, "repeat_rate")) {
 				input_conf.repeat_rate = conf_int(v, 1, 60, REPEAT_RATE_DEFAULT);
+			} else if (!strcmp(line, "left_handed")) {
+				input_conf.left_handed = atoi(v) == 1;
 			}
 		}
 		fclose(f);
@@ -517,10 +526,10 @@ read_input_conf(void)
 		input_conf.natural_touchpad);
 	fprintf(stderr,
 		"sg-compositor: input.conf: speed mouse=%d touchpad=%d; touchpad=%d with-mouse=%d tap=%d tap-drag=%d "
-		"two-finger-scroll=%d; repeat delay=%d rate=%d\n",
+		"two-finger-scroll=%d; repeat delay=%d rate=%d; left-handed=%d\n",
 		input_conf.mouse_speed, input_conf.touchpad_speed, input_conf.touchpad, input_conf.touchpad_with_mouse,
 		input_conf.tap, input_conf.tap_drag, input_conf.two_finger_scroll, input_conf.repeat_delay,
-		input_conf.repeat_rate);
+		input_conf.repeat_rate, input_conf.left_handed);
 	return true;
 }
 
@@ -541,6 +550,13 @@ apply_input_conf(struct wlr_input_device *device)
 		return;
 	}
 	touchpad = libinput_device_config_tap_get_finger_count(li) > 0;
+#ifndef SG_MUTANT_NO_LEFT_HANDED
+	if (libinput_device_config_left_handed_is_available(li)) {
+		libinput_device_config_left_handed_set(li, input_conf.left_handed);
+		fprintf(stderr, "sg-compositor: input: %s (%s) left-handed %s\n", libinput_device_get_name(li),
+			touchpad ? "touchpad" : "mouse", libinput_device_config_left_handed_get(li) ? "on" : "off");
+	}
+#endif
 	if (libinput_device_config_scroll_has_natural_scroll(li)) {
 		natural = touchpad ? input_conf.natural_touchpad : input_conf.natural_mouse;
 #ifdef SG_MUTANT_DEVICE_DEFAULT_SCROLL
