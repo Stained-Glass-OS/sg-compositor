@@ -1,3 +1,16 @@
+sg-compositor (0.2.0+sg90) unstable; urgency=medium
+
+  * access1 (ledger i0954): Mouse Keys (accessx.c), as Windows': while Num
+    Lock is off (on with MKF_REPLACENUMBERS) the keypad's 1-4 and 6-9 move
+    the pointer, faster the longer they are held (to iMaxSpeed pixels a
+    second in iTimeToMaxSpeed), 5 clicks, + double-clicks, 0 holds the
+    button down and . lets it go, / - * choose the left, right or both
+    buttons -- for every program, as a mouse would. input.conf mousekeys=
+    flags[,max,time]. test-accessx +4 checks (QA VM); mutant
+    SG_MUTANT_NO_MOUSEKEYS.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Mon, 30 Nov 2026 15:45:01 -0800
+
 sg-compositor (0.2.0+sg89) unstable; urgency=medium
 
   * access1 (ledger i0954): the keyboard's accessibility features, for every

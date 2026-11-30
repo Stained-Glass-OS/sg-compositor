@@ -18,7 +18,7 @@ struct accessx_conf {
 	unsigned sticky;                                   /* STICKYKEYS.dwFlags */
 	unsigned filter, filter_wait, filter_delay, filter_repeat, filter_bounce; /* FILTERKEYS */
 	unsigned toggle;                                   /* TOGGLEKEYS.dwFlags */
-	unsigned mouse;                                    /* MOUSEKEYS.dwFlags (its shortcut) */
+	unsigned mouse, mouse_max, mouse_time;             /* MOUSEKEYS: dwFlags, iMaxSpeed, iTimeToMaxSpeed */
 };
 
 void accessx_set_conf(struct cg_seat *seat, const struct accessx_conf *conf);
@@ -34,5 +34,9 @@ void accessx_notify_modifiers(struct cg_seat *seat, struct wlr_keyboard *keyboar
 
 /* the repeat a held key gets: Filter Keys' own while it is on (delay 0: none) */
 bool accessx_repeat(int *rate, int *delay);
+
+/* seat.c: Mouse Keys move the pointer and press its buttons as a mouse would */
+void seat_accessx_move(struct cg_seat *seat, uint32_t time_msec, double dx, double dy);
+void seat_accessx_button(struct cg_seat *seat, uint32_t time_msec, uint32_t button, uint32_t state);
 
 #endif

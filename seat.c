@@ -445,7 +445,8 @@ input_conf_defaults(void)
 	input_conf.left_handed = false;
 	/* Windows' defaults: available and off, their shortcut keys on and confirmed */
 	input_conf.access = (struct accessx_conf){.sticky = 510, .filter = 126, .filter_wait = 1000, .filter_delay = 1000,
-						  .filter_repeat = 500, .toggle = 62, .mouse = 62};
+						  .filter_repeat = 500, .toggle = 62, .mouse = 62,
+						  .mouse_max = 360, .mouse_time = 1000};
 }
 
 static int
@@ -536,7 +537,13 @@ read_input_conf(void)
 			} else if (!strcmp(line, "toggle")) {
 				input_conf.access.toggle = strtoul(v, NULL, 10);
 			} else if (!strcmp(line, "mousekeys")) {
-				input_conf.access.mouse = strtoul(v, NULL, 10);
+				/* flags[,max speed,time to max] (MOUSEKEYS) */
+				unsigned f[3] = {62, 360, 1000};
+				if (sscanf(v, "%u,%u,%u", &f[0], &f[1], &f[2]) >= 1) {
+					input_conf.access.mouse = f[0];
+					input_conf.access.mouse_max = f[1];
+					input_conf.access.mouse_time = f[2];
+				}
 			}
 		}
 		fclose(f);
@@ -1794,6 +1801,22 @@ handle_cursor_motion_absolute(struct wl_listener *listener, void *data)
 	wlr_cursor_warp_absolute(seat->cursor, &event->pointer->base, event->x, event->y);
 	process_cursor_motion(seat, event->time_msec, dx, dy, dx, dy);
 	seat_notify_activity(seat->server);
+}
+
+/* Mouse Keys (accessx.c): the keypad moves the pointer and presses its buttons */
+void
+seat_accessx_move(struct cg_seat *seat, uint32_t time_msec, double dx, double dy)
+{
+	wlr_cursor_move(seat->cursor, NULL, dx, dy);
+	process_cursor_motion(seat, time_msec, dx, dy, dx, dy);
+	wlr_seat_pointer_notify_frame(seat->seat);
+}
+
+void
+seat_accessx_button(struct cg_seat *seat, uint32_t time_msec, uint32_t button, uint32_t state)
+{
+	seat_pointer_button(seat, NULL, time_msec, button, state);
+	wlr_seat_pointer_notify_frame(seat->seat);
 }
 
 static void

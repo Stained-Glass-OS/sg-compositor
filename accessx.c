@@ -42,6 +42,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <linux/input-event-codes.h>
 #include <wlr/types/wlr_seat.h>
 
 #include "accessx.h"
@@ -55,7 +56,9 @@
 #define FKF_HOTKEYACTIVE 0x004
 #define TKF_TOGGLEKEYSON 0x001
 #define TKF_HOTKEYACTIVE 0x004
+#define MKF_MOUSEKEYSON 0x001
 #define MKF_HOTKEYACTIVE 0x004
+#define MKF_REPLACENUMBERS 0x080
 
 #define FILTER_HOLD_MS 8000
 #define TOGGLE_HOLD_MS 5000
@@ -444,6 +447,149 @@ shortcuts(struct cg_seat *seat, struct wlr_keyboard *keyboard, uint32_t time, ui
 	}
 }
 
+/* ---- Mouse Keys (MKF_MOUSEKEYSON) ------------------------------------------------------------------
+ * The numeric keypad moves and clicks the pointer, as Windows' Mouse Keys: the
+ * arrows' keys (1-4, 6-9) move it, faster the longer they are held (to
+ * iMaxSpeed pixels a second in iTimeToMaxSpeed); 5 clicks, + double-clicks, 0
+ * holds the button down, . lets it go; / chooses the left button, - the right,
+ * * both. While Num Lock is off (MKF_REPLACENUMBERS: on), as Windows'
+ * default. */
+#define MK_TICK_MS 20
+static struct {
+	struct wl_event_source *timer;
+	struct wlr_keyboard *keyboard;
+	uint32_t keycode; /* the moving key held (0: none) */
+	int dx, dy;
+	uint32_t started;
+	double carry_x, carry_y;
+	int button; /* 0 left, 1 right, 2 both */
+} mk;
+
+static uint32_t
+now_ms(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static int
+mk_tick(void *data)
+{
+	struct cg_seat *seat = data;
+	uint32_t now = now_ms(), held;
+	double speed, step, max = conf.mouse_max ? conf.mouse_max : 360, ramp = conf.mouse_time ? conf.mouse_time : 1000;
+
+	if (!mk.keycode) {
+		return 0;
+	}
+	held = now - mk.started;
+	speed = 20 + (max - 20) * (held >= ramp ? 1.0 : held / ramp); /* pixels a second */
+	step = speed * MK_TICK_MS / 1000.0;
+	mk.carry_x += mk.dx * step;
+	mk.carry_y += mk.dy * step;
+	if ((int) mk.carry_x || (int) mk.carry_y) {
+		seat_accessx_move(seat, now, (int) mk.carry_x, (int) mk.carry_y);
+		mk.carry_x -= (int) mk.carry_x;
+		mk.carry_y -= (int) mk.carry_y;
+	}
+	wl_event_source_timer_update(mk.timer, MK_TICK_MS);
+	return 0;
+}
+
+static void
+mk_buttons(struct cg_seat *seat, uint32_t state)
+{
+	uint32_t t = now_ms();
+	if (mk.button == 0 || mk.button == 2) {
+		seat_accessx_button(seat, t, BTN_LEFT, state);
+	}
+	if (mk.button == 1 || mk.button == 2) {
+		seat_accessx_button(seat, t, BTN_RIGHT, state);
+	}
+}
+
+static bool
+mouse_key(struct cg_seat *seat, struct wlr_keyboard *keyboard, uint32_t keycode, uint32_t state, const xkb_keysym_t *syms,
+	  int nsyms)
+{
+	static const struct {
+		xkb_keysym_t off, on;
+		int dx, dy;
+	} moves[] = {
+		{XKB_KEY_KP_Home, XKB_KEY_KP_7, -1, -1}, {XKB_KEY_KP_Up, XKB_KEY_KP_8, 0, -1},
+		{XKB_KEY_KP_Prior, XKB_KEY_KP_9, 1, -1}, {XKB_KEY_KP_Left, XKB_KEY_KP_4, -1, 0},
+		{XKB_KEY_KP_Right, XKB_KEY_KP_6, 1, 0},	 {XKB_KEY_KP_End, XKB_KEY_KP_1, -1, 1},
+		{XKB_KEY_KP_Down, XKB_KEY_KP_2, 0, 1},	 {XKB_KEY_KP_Next, XKB_KEY_KP_3, 1, 1},
+	};
+	bool pressed = state == WL_KEYBOARD_KEY_STATE_PRESSED, numlock;
+	bool replace = (conf.mouse & MKF_REPLACENUMBERS) != 0;
+
+	if (!(conf.mouse & MKF_MOUSEKEYSON) || !keyboard->xkb_state) {
+		return false;
+	}
+	numlock = xkb_state_led_name_is_active(keyboard->xkb_state, XKB_LED_NAME_NUM) > 0;
+	if (numlock != replace) {
+		return false; /* the keypad types */
+	}
+	for (size_t i = 0; i < sizeof(moves) / sizeof(moves[0]); i++) {
+		if (!syms_have(syms, nsyms, moves[i].off) && !syms_have(syms, nsyms, moves[i].on)) {
+			continue;
+		}
+		if (pressed) {
+			if (!mk.timer) {
+				mk.timer = wl_event_loop_add_timer(wl_display_get_event_loop(seat->server->wl_display), mk_tick, seat);
+			}
+			if (mk.keycode != keycode) {
+				mk.started = now_ms();
+				mk.carry_x = mk.carry_y = 0;
+			}
+			mk.keycode = keycode;
+			mk.dx = moves[i].dx;
+			mk.dy = moves[i].dy;
+			mk_tick(seat);
+		} else if (mk.keycode == keycode) {
+			mk.keycode = 0;
+			wl_event_source_timer_update(mk.timer, 0);
+		}
+		return true;
+	}
+	if (syms_have(syms, nsyms, XKB_KEY_KP_Begin) || syms_have(syms, nsyms, XKB_KEY_KP_5)) {
+		if (pressed) {
+			mk_buttons(seat, WL_POINTER_BUTTON_STATE_PRESSED);
+			mk_buttons(seat, WL_POINTER_BUTTON_STATE_RELEASED);
+		}
+		return true;
+	}
+	if (syms_have(syms, nsyms, XKB_KEY_KP_Add)) {
+		for (int n = 0; pressed && n < 2; n++) {
+			mk_buttons(seat, WL_POINTER_BUTTON_STATE_PRESSED);
+			mk_buttons(seat, WL_POINTER_BUTTON_STATE_RELEASED);
+		}
+		return true;
+	}
+	if (syms_have(syms, nsyms, XKB_KEY_KP_Insert) || syms_have(syms, nsyms, XKB_KEY_KP_0)) {
+		if (pressed) {
+			mk_buttons(seat, WL_POINTER_BUTTON_STATE_PRESSED);
+		}
+		return true;
+	}
+	if (syms_have(syms, nsyms, XKB_KEY_KP_Delete) || syms_have(syms, nsyms, XKB_KEY_KP_Decimal)) {
+		if (pressed) {
+			mk_buttons(seat, WL_POINTER_BUTTON_STATE_RELEASED);
+		}
+		return true;
+	}
+	if (syms_have(syms, nsyms, XKB_KEY_KP_Divide) || syms_have(syms, nsyms, XKB_KEY_KP_Subtract) ||
+	    syms_have(syms, nsyms, XKB_KEY_KP_Multiply)) {
+		if (pressed) {
+			mk.button = syms_have(syms, nsyms, XKB_KEY_KP_Divide) ? 0 : syms_have(syms, nsyms, XKB_KEY_KP_Subtract) ? 1 : 2;
+		}
+		return true;
+	}
+	return false;
+}
+
 /* ---- the way in ------------------------------------------------------------------------------------ */
 void
 accessx_set_conf(struct cg_seat *seat, const struct accessx_conf *c)
@@ -477,6 +623,13 @@ accessx_key(struct cg_seat *seat, struct wlr_keyboard *keyboard, uint32_t time, 
 	if ((conf.filter & FKF_FILTERKEYSON) && filter_key(seat, keyboard, time, keycode, state)) {
 		return true;
 	}
+#ifndef SG_MUTANT_NO_MOUSEKEYS
+	if (mouse_key(seat, keyboard, keycode, state, syms, nsyms)) {
+		return true;
+	}
+#else
+	(void)mouse_key;
+#endif
 	if (conf.sticky & SKF_STICKYKEYSON) {
 		return sticky_key(seat, keyboard, time, keycode, state, modifier_of(syms, nsyms));
 	}

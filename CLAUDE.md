@@ -498,9 +498,12 @@ shortcuts on).
   `SG_ACCESSX_COMMAND sticky|filter|toggle|mouse` (sg-session's sg-accessx:
   Settings asks "Do you want to turn on Sticky Keys?" as sethc.exe); Toggle
   Keys' tones are `tone-high` / `tone-low`. Never over a lock or secure prompt.
-- Mouse Keys' behaviour (the keypad moving the pointer) is not done yet: only
-  its shortcut.
+- **Mouse Keys** (MKF_MOUSEKEYSON, while Num Lock is off -- on with
+  MKF_REPLACENUMBERS): the keypad's 1-4/6-9 move the pointer, faster the
+  longer held (to iMaxSpeed px/s in iTimeToMaxSpeed; `mousekeys=flags,max,time`),
+  5 clicks, + double-clicks, 0 holds the button, . lets go, / - * choose left,
+  right, both (seat.c's `seat_accessx_move` / `seat_accessx_button`).
 - **`make test-accessx`** (test/accessx-gate.sh, a `-Dtest-tablet=true` build,
   the FIFO keyboard, an X probe): QA VM only -- it refuses where a desktop
   session runs. Mutants SG_MUTANT_NO_ACCESSX, SG_MUTANT_NO_SHIFT5,
-  SG_MUTANT_STICKY_NO_MODS.
+  SG_MUTANT_STICKY_NO_MODS, SG_MUTANT_NO_MOUSEKEYS.

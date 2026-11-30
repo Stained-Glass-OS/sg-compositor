@@ -14,12 +14,14 @@
 #   6. the right Shift held 8 s: "filter"; Num Lock held 5 s: "toggle";
 #      Left Alt+Left Shift+Num Lock: "mouse"; Toggle Keys on (toggle=63):
 #      Caps Lock sounds "tone-high", again "tone-low"
+#   7. Mouse Keys (mousekeys=63): the keypad's 6 held moves the pointer, 5
+#      clicks, - then 5 the right button; off, 5 types again
 #
 # A compositor built with -Dtest-tablet=true has a keyboard fed from the test
 # FIFO ("kplug", "key CODE 1|0"). Headless, its own XDG_RUNTIME_DIR and
 # XDG_CONFIG_HOME. RUN IT IN A QA VM ONLY: it starts a compositor (never on the
 # host beside the person's session; it refuses when one is there).
-#   --mutant NAME: built with SG_MUTANT_NAME; must fail.
+#   --mutant NAME: built with SG_MUTANT_NAME; must fail (NO_ACCESSX, NO_SHIFT5, STICKY_NO_MODS, NO_MOUSEKEYS).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 B=${SG_ACCESSX_BUILD:-$HERE/build-pen}
@@ -58,7 +60,7 @@ mkfifo "$T/in"
 ( printf 'kplug\n' > "$T/in" ) &
 SG_ACCESSX_COMMAND="$T/cmd" SG_TEST_TABLET_FIFO="$T/in" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
     "$COMP" -L "$T/priv.sock" -C "$T/ctl.sock" -U "$(id -u)" -- \
-    sh -c "sleep 1; exec $PROBE $T/keys $T/up" >"$T/log" 2>&1 &
+    sh -c "sleep 1; exec $PROBE $T/keys $T/up $T/motion" >"$T/log" 2>&1 &
 CP=$!
 _w=0; while [ ! -s "$T/up" ] && [ $_w -lt 75 ]; do sleep 0.2; _w=$((_w+1)); done
 [ -s "$T/up" ] || { fail "the compositor or its X server did not start"; cat "$T/log"; exit 1; }
@@ -119,6 +121,26 @@ expect "Toggle Keys: Caps Lock on a high tone, off a low one" "$(tr '\n' ' ' < "
 conf "toggle=62"
 clear; keys "key 56 1" "$SH" "key 69 1" "key 69 0" "$SHU" "key 56 0"
 expect "Left Alt+Left Shift+Num Lock: the Mouse Keys prompt" "$(cat "$T/cmd.log")" "mouse"
+
+# --- 7. Mouse Keys ---
+# Num Lock off (the shortcut test above left it on): Mouse Keys act while it is off
+clear; keys "key 76 1" "key 76 0"
+case "$(got)" in "press 84 10"*) keys "key 69 1" "key 69 0" ;; esac
+conf "mousekeys=63,360,1000"
+clear; rm -f "$T/motion"
+keys "key 75 1" "key 75 0"; sleep 0.3     # KP_4: the pointer into the window first
+x0=$(cut -d' ' -f1 "$T/motion" 2>/dev/null)
+printf 'key 77 1\n' > "$T/in"; sleep 0.8; keys "key 77 0"     # KP_6 held
+x1=$(cut -d' ' -f1 "$T/motion" 2>/dev/null)
+if [ -n "$x0" ] && [ -n "$x1" ] && [ "$x1" -gt $((x0 + 40)) ]; then pass "Mouse Keys: 6 held moves the pointer right ($x0 -> $x1)"
+else fail "Mouse Keys: 6 held did not move the pointer right ('$x0' -> '$x1')"; fi
+clear; keys "key 76 1" "key 76 0"
+expect "Mouse Keys: 5 clicks (the left button), the key itself not typed" "$(got)" "button 1 press button 1 release"
+clear; keys "key 74 1" "key 74 0" "key 76 1" "key 76 0"
+expect "Mouse Keys: - then 5 clicks the right button" "$(got)" "button 3 press button 3 release"
+conf "mousekeys=62"
+clear; keys "key 76 1" "key 76 0"
+expect "Mouse Keys off: 5 is the keypad's key again" "$(got)" "press 84 0 release 84 0"
 
 [ $RC = 0 ] && echo "accessx-gate: all passed" || { echo "accessx-gate: FAILED"; tail -20 "$T/log"; }
 exit $RC
