@@ -46,6 +46,7 @@
 #include <xcb/xcb.h>
 #endif
 
+#include "accessx.h"
 #include "decor.h"
 #include "elevated.h"
 #include "output.h"
@@ -416,6 +417,7 @@ static struct {
 	bool touchpad, touchpad_with_mouse, tap, tap_drag, two_finger_scroll;
 	int repeat_delay, repeat_rate;
 	bool left_handed;
+	struct accessx_conf access; /* Windows' accessibility flags (accessx.c) */
 	struct timespec seen;
 	bool had;
 	unsigned generation, applied; /* reads of the file, and the one every device has */
@@ -441,6 +443,9 @@ input_conf_defaults(void)
 	input_conf.repeat_delay = REPEAT_DELAY_DEFAULT;
 	input_conf.repeat_rate = REPEAT_RATE_DEFAULT;
 	input_conf.left_handed = false;
+	/* Windows' defaults: available and off, their shortcut keys on and confirmed */
+	input_conf.access = (struct accessx_conf){.sticky = 510, .filter = 126, .filter_wait = 1000, .filter_delay = 1000,
+						  .filter_repeat = 500, .toggle = 62, .mouse = 62};
 }
 
 static int
@@ -516,6 +521,22 @@ read_input_conf(void)
 				input_conf.repeat_rate = conf_int(v, 1, 60, REPEAT_RATE_DEFAULT);
 			} else if (!strcmp(line, "left_handed")) {
 				input_conf.left_handed = atoi(v) == 1;
+			} else if (!strcmp(line, "sticky")) {
+				input_conf.access.sticky = strtoul(v, NULL, 10);
+			} else if (!strcmp(line, "filter")) {
+				/* flags,wait,delay,repeat,bounce (FILTERKEYS) */
+				unsigned f[5] = {0};
+				if (sscanf(v, "%u,%u,%u,%u,%u", &f[0], &f[1], &f[2], &f[3], &f[4]) >= 1) {
+					input_conf.access.filter = f[0];
+					input_conf.access.filter_wait = f[1];
+					input_conf.access.filter_delay = f[2];
+					input_conf.access.filter_repeat = f[3];
+					input_conf.access.filter_bounce = f[4];
+				}
+			} else if (!strcmp(line, "toggle")) {
+				input_conf.access.toggle = strtoul(v, NULL, 10);
+			} else if (!strcmp(line, "mousekeys")) {
+				input_conf.access.mouse = strtoul(v, NULL, 10);
 			}
 		}
 		fclose(f);
@@ -621,6 +642,7 @@ apply_keyboard_conf(struct cg_seat *seat)
 	rate = REPEAT_RATE_DEFAULT;
 	delay = REPEAT_DELAY_DEFAULT;
 #endif
+	accessx_repeat(&rate, &delay); /* Filter Keys' repeat, while it is on */
 	wl_list_for_each (kb, &seat->keyboards, link) {
 		if (!kb->is_virtual) {
 			wlr_keyboard_set_repeat_info(kb->keyboard, rate, delay);
@@ -650,6 +672,7 @@ input_conf_tick(void *data)
 		wl_list_for_each (pointer, &seat->pointers, link) {
 			apply_input_conf(&pointer->pointer->base);
 		}
+		accessx_set_conf(seat, &input_conf.access);
 		apply_keyboard_conf(seat);
 	}
 	wl_event_source_timer_update(seat->input_conf_timer, 1000);
@@ -726,8 +749,8 @@ handle_virtual_pointer(struct wl_listener *listener, void *data)
 static void
 handle_modifier_event(struct wlr_keyboard *keyboard, struct cg_seat *seat)
 {
-	wlr_seat_set_keyboard(seat->seat, keyboard);
-	wlr_seat_keyboard_notify_modifiers(seat->seat, &keyboard->modifiers);
+	/* with Sticky Keys' latched and locked modifiers (accessx.c) */
+	accessx_notify_modifiers(seat, keyboard);
 
 	seat_notify_activity(seat->server);
 }
@@ -1013,9 +1036,12 @@ handle_key_event(struct wlr_keyboard *keyboard, struct cg_seat *seat, void *data
 		elevated_user_input(seat_get_focus(seat));
 	}
 	if (!handled) {
-		/* Otherwise, we pass it along to the client. */
-		wlr_seat_set_keyboard(seat->seat, keyboard);
-		wlr_seat_keyboard_notify_key(seat->seat, event->time_msec, event->keycode, event->state);
+		/* Otherwise, we pass it along to the client -- through the keyboard's
+		 * accessibility features (Sticky Keys, Filter Keys, their shortcuts) */
+		if (!accessx_key(seat, keyboard, event->time_msec, event->keycode, event->state, syms, nsyms)) {
+			wlr_seat_set_keyboard(seat->seat, keyboard);
+			wlr_seat_keyboard_notify_key(seat->seat, event->time_msec, event->keycode, event->state);
+		}
 	}
 
 	seat_notify_activity(seat->server);

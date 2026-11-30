@@ -474,3 +474,33 @@ touch on the named one; `_SG_PEN_IN_RANGE` is 1 in range and 0 out; with
 `SG_TEST_TABLET_LATE` the tablet comes only at a `plug` line (X gets its pen
 devices then -- for wine-sg 1150's hotplug gate). Mutants: `TABLET`,
 `TABLET_AS_MOUSE`, `NO_BUILTIN_MAP`, `NO_PEN_RANGE`.
+
+## The keyboard's accessibility features (`accessx.c`)
+
+Windows has Sticky Keys, Filter Keys and Toggle Keys in its input stack, below
+every program; here the compositor sees every key first, so they live here and
+act on Windows and Linux programs alike. The settings are Windows' flags
+(SPI_GETSTICKYKEYS / FILTERKEYS (+ its times) / TOGGLEKEYS / MOUSEKEYS) in
+input.conf (`sticky=`, `filter=flags,wait,delay,repeat,bounce`, `toggle=`,
+`mousekeys=`), written by sg-session's `sg-settingsctl input access` for
+Settings (sg-shell access.c); with none, Windows' defaults (available, off,
+shortcuts on).
+
+- **Sticky Keys**: Shift/Ctrl/Alt/Win/AltGr tapped alone stay down for the next
+  key -- the release is held back and sent after that key's release (what
+  Windows sends); twice locks (SKF_TRISTATE), a third time lets go; Wayland
+  clients get the latched/locked modifiers in the modifiers event.
+- **Filter Keys**: Bounce Keys (a press within iBounceMSec of its release
+  dropped), Slow Keys (a press counts once held iWaitMSec), Repeat Keys (the
+  repeat info while it is on; delay 0 = none).
+- **Shortcut keys** (each feature's HOTKEYACTIVE): Shift x5, right Shift held
+  8 s, Num Lock held 5 s, Left Alt+Left Shift+Num Lock run
+  `SG_ACCESSX_COMMAND sticky|filter|toggle|mouse` (sg-session's sg-accessx:
+  Settings asks "Do you want to turn on Sticky Keys?" as sethc.exe); Toggle
+  Keys' tones are `tone-high` / `tone-low`. Never over a lock or secure prompt.
+- Mouse Keys' behaviour (the keypad moving the pointer) is not done yet: only
+  its shortcut.
+- **`make test-accessx`** (test/accessx-gate.sh, a `-Dtest-tablet=true` build,
+  the FIFO keyboard, an X probe): QA VM only -- it refuses where a desktop
+  session runs. Mutants SG_MUTANT_NO_ACCESSX, SG_MUTANT_NO_SHIFT5,
+  SG_MUTANT_STICKY_NO_MODS.

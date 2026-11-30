@@ -1,3 +1,21 @@
+sg-compositor (0.2.0+sg89) unstable; urgency=medium
+
+  * access1 (ledger i0954): the keyboard's accessibility features, for every
+    program, as Windows has them in its input stack (accessx.c): Sticky Keys
+    (Shift, Ctrl, Alt, the Windows key and AltGr tapped alone stay down for
+    the next key -- their release sent after it --, twice locks, a third
+    time lets go; Wayland clients told the latched and locked modifiers),
+    Filter Keys (Bounce Keys, Slow Keys, its repeat), Toggle Keys' tones and
+    the shortcut keys (Shift five times, the right Shift held 8 s, Num Lock
+    held 5 s, Left Alt+Left Shift+Num Lock), which run SG_ACCESSX_COMMAND
+    (sg-session's sg-accessx: Settings asks "Do you want to turn on Sticky
+    Keys?"). Windows' flags from input.conf (sticky=, filter=, toggle=,
+    mousekeys=; sg-settingsctl input access). Gate make test-accessx (QA VM
+    only); mutants SG_MUTANT_NO_ACCESSX, SG_MUTANT_NO_SHIFT5,
+    SG_MUTANT_STICKY_NO_MODS.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Mon, 30 Nov 2026 15:19:53 -0800
+
 sg-compositor (0.2.0+sg88) unstable; urgency=medium
 
   * Settings > Mouse's primary button for every program (settings2, ledger

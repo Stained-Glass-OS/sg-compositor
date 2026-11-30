@@ -140,6 +140,7 @@ if scdoc.found()
 endif
 
 cage_sources = [
+  'accessx.c',
   'backdrop.c',
   'basicdisplay.c',
   'lock.c',
