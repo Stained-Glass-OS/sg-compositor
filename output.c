@@ -14,7 +14,9 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
+#include <xf86drm.h>
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
 #include <wlr/backend/drm.h>
@@ -308,6 +310,48 @@ output_relink(void *data)
 	return 0;
 }
 
+/* Whether this monitor's GPU driver is one whose links have gone bad on
+ * waking. Windows sets no mode when the mode is already the one wanted, and
+ * the relink's off and on is a second or so of black screen: on every other
+ * driver it was only that, shortly after the first picture at start-up and
+ * at every sign-in (GitHub #17: an Intel laptop's HDMI monitor and a desktop
+ * PC; it also dropped the X screen's main display, which Xwayland loses when
+ * its output goes). The bad link was only ever seen on NVIDIA's driver
+ * (David's Optix AG32C, 2026-11-18 and 11-22), so only its outputs are
+ * relinked. SG_RELINK_DRIVERS lists the drivers (comma separated, default
+ * nvidia-drm); mutant SG_MUTANT_RELINK_ALL_DRIVERS: every real monitor. */
+static bool
+output_driver_relinks(struct cg_output *output)
+{
+	if (getenv("SG_MUTANT_RELINK_ALL_DRIVERS")) {
+		return true;
+	}
+	int fd = wlr_backend_get_drm_fd(output->wlr_output->backend);
+	if (fd < 0) {
+		return false;
+	}
+	drmVersion *v = drmGetVersion(fd);
+	if (!v) {
+		return false;
+	}
+	const char *list = getenv("SG_RELINK_DRIVERS");
+	char buf[256];
+	snprintf(buf, sizeof(buf), "%s", list ? list : "nvidia-drm");
+	bool match = false;
+	for (char *save = NULL, *tok = strtok_r(buf, ", ", &save); tok && v->name; tok = strtok_r(NULL, ", ", &save)) {
+		if (!strcmp(tok, v->name)) {
+			match = true;
+			break;
+		}
+	}
+	if (!match) {
+		wlr_log(WLR_INFO, "Output %s (%s): no relink, its mode stays as set", output->wlr_output->name,
+			v->name ? v->name : "?");
+	}
+	drmFreeVersion(v);
+	return match;
+}
+
 static void
 output_arm_relink(struct cg_output *output)
 {
@@ -318,6 +362,9 @@ output_arm_relink(struct cg_output *output)
 	 * remote session's) is left alone unless SG_RELINK_MS asks (the power
 	 * gate): its brief off and on would only drop a click or a capture. */
 	if (!v && !wlr_output_is_drm(output->wlr_output)) {
+		return;
+	}
+	if (!v && !output_driver_relinks(output)) {
 		return;
 	}
 

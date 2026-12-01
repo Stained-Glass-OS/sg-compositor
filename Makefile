@@ -18,7 +18,7 @@ install: build
 # The gate is sg-session's own session gate, run with this compositor hosting
 # the session instead of cage. Milestone 1 of ADR 0011 is exactly "that still
 # passes", so the gate is the same one, not a new one.
-test: test-modememory test-socketguard test-session test-lock test-secure test-secure-dim test-xwindows test-privileged test-sas test-power test-elevated test-elevmaxmap test-popup test-backdrop test-xfloat test-decor test-decorlook test-decorsmooth test-capture test-capborder test-wmreq test-jumpclick test-bigwindow test-desktopfront test-selfmove test-deskcomp test-bgpart test-glassframe test-animbg test-embedfocus test-pen test-keymap test-touchcursor test-unmapcfg test-wlapp test-wtsevents test-sessionend test-onedisplay test-inputconf test-inputprefs test-accessx test-xfsmap test-wlfsout test-shelldesk test-dialogpos
+test: test-modememory test-socketguard test-session test-lock test-secure test-secure-dim test-xwindows test-privileged test-sas test-power test-elevated test-elevmaxmap test-popup test-backdrop test-xfloat test-decor test-decorlook test-decorsmooth test-capture test-capborder test-wmreq test-jumpclick test-bigwindow test-desktopfront test-selfmove test-deskcomp test-bgpart test-glassframe test-animbg test-embedfocus test-pen test-keymap test-touchcursor test-unmapcfg test-wlapp test-wtsevents test-sessionend test-onedisplay test-inputconf test-inputprefs test-accessx test-xfsmap test-wlfsout test-shelldesk test-dialogpos test-startblank
 
 test-session: build
 	@[ -d "$(SG_SESSION)" ] || { echo "sg-session checkout not found at $(SG_SESSION)"; exit 2; }
@@ -205,6 +205,13 @@ test-shelldesk: build
 .PHONY: test-dialogpos
 test-dialogpos: build
 	@SG_COMPOSITOR_BIN=$(CURDIR)/$(BUILD)/sg-compositor sh test/dialogpos-gate.sh; rc=$$?; [ $$rc -eq 77 ] && exit 0 || exit $$rc
+
+# No second modeset after the first picture (GitHub #17, i1330): the login screen's
+# compositor on the real displays turns none off after it starts (kernel DRM log).
+# QA VM only, as root (restarts greetd). Mutant: SG_GATE_ENV=SG_MUTANT_RELINK_ALL_DRIVERS=1.
+.PHONY: test-startblank
+test-startblank: build
+	@SG_COMPOSITOR_BIN=$(CURDIR)/$(BUILD)/sg-compositor sh test/startblank-gate.sh; rc=$$?; [ $$rc -eq 77 ] && exit 0 || exit $$rc
 
 # An X window full screen from its start fills the display it asked to be on.
 .PHONY: test-xfsmap

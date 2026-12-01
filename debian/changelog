@@ -1,3 +1,21 @@
+sg-compositor (0.2.0+sg93) unstable; urgency=medium
+
+  * multimon3 (ledger i1330, GitHub #17): no second modeset after the first
+    picture. Every monitor went black for a moment about 3 s after the login
+    screen first showed, and again at every sign-in (the session's compositor
+    is a new one): output_relink turned each real monitor off and on 3 s after
+    it came on, a workaround for one monitor that woke with a bad link on
+    NVIDIA's driver (sg76/sg77). Windows sets no mode when the mode is already
+    the one wanted, so the relink now runs only on the drivers it was needed
+    for (SG_RELINK_DRIVERS, default nvidia-drm; SG_RELINK_MS still forces it
+    everywhere); other outputs log "no relink, its mode stays as set". Gate
+    test/startblank-gate.sh (make test-startblank, QA VM, restarts greetd;
+    judged by the kernel's DRM log: no CRTC turned off from 1.5 s to 9 s after
+    start): sg92 FAIL (both CRTCs off and on at +3.1 s, "relinked at"), fixed
+    PASS, mutant SG_GATE_ENV=SG_MUTANT_RELINK_ALL_DRIVERS=1 FAIL.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Tue, 01 Dec 2026 03:50:00 -0800
+
 sg-compositor (0.2.0+sg92) unstable; urgency=medium
 
   * apps13 (ledger i0715): an elevated window that opens maximised fills the work area. Wine maps a
