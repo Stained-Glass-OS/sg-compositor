@@ -1,3 +1,17 @@
+sg-compositor (0.2.0+sg91) unstable; urgency=medium
+
+  * access2 (ledger i1275): Sticky Keys' extras (accessx.c), as Windows':
+    SKF_AUDIBLEFEEDBACK sounds a modifier latching, locking and letting go
+    (SG_ACCESSX_COMMAND sticky-latch / sticky-lock / sticky-off);
+    SKF_INDICATOR keeps the latched and locked modifiers in
+    $XDG_RUNTIME_DIR/sg-sticky-state for the taskbar's indicator;
+    SKF_TWOKEYSOFF turns Sticky Keys off when a modifier is held down while
+    another key is pressed ("sticky-twokeys": Settings turns it off
+    everywhere). Gate test/accessx-gate.sh part 8 (QA VM); mutants
+    STICKY_SILENT, NO_TWOKEYSOFF.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Mon, 30 Nov 2026 22:36:03 -0800
+
 sg-compositor (0.2.0+sg90) unstable; urgency=medium
 
   * access1 (ledger i0954): Mouse Keys (accessx.c), as Windows': while Num

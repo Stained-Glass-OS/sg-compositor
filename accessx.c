@@ -12,7 +12,15 @@
  * release is held back and sent after the next key's release, so programs see
  * Shift down, A, A up, Shift up -- what Windows sends. The same modifier again
  * locks it (SKF_TRISTATE; without it, lets go), a third time lets go. Wayland
- * programs are told the latched and locked modifiers too.
+ * programs are told the latched and locked modifiers too. As Windows':
+ * SKF_AUDIBLEFEEDBACK sounds a modifier latching, locking and letting go
+ * (the command's "sticky-latch", "sticky-lock", "sticky-off");
+ * SKF_INDICATOR keeps the latched and locked modifiers in
+ * $XDG_RUNTIME_DIR/sg-sticky-state ("latched=MASK locked=MASK", Windows'
+ * Shift 1, Ctrl 2, Alt 4, Windows key 8, AltGr 16) for the taskbar's
+ * indicator; SKF_TWOKEYSOFF turns Sticky Keys off when a modifier is held
+ * down while another key is pressed -- someone pressing two keys at once
+ * does not need it (the command's "sticky-twokeys": Settings turns it off).
  *
  * FILTER KEYS (FKF_FILTERKEYSON). Bounce Keys: a key pressed again within
  * iBounceMSec of its release is ignored. Slow Keys: a key counts only once
@@ -51,7 +59,10 @@
 
 #define SKF_STICKYKEYSON 0x001
 #define SKF_HOTKEYACTIVE 0x004
+#define SKF_INDICATOR 0x020
+#define SKF_AUDIBLEFEEDBACK 0x040
 #define SKF_TRISTATE 0x080
+#define SKF_TWOKEYSOFF 0x100
 #define FKF_FILTERKEYSON 0x001
 #define FKF_HOTKEYACTIVE 0x004
 #define TKF_TOGGLEKEYSON 0x001
@@ -115,6 +126,7 @@ static const struct {
 static struct {
 	int state;
 	uint32_t keycode;     /* its key, whose release is held back */
+	bool held;            /* physically down now, passed through as ever */
 	bool alone;           /* pressed, and nothing else since */
 	bool swallow_release; /* its press was taken: so is the release */
 	bool unlock;          /* on that release, let go */
@@ -145,6 +157,54 @@ sticky_mask(void)
 	return mask;
 }
 
+/* SKF_INDICATOR: what is latched and locked, for the taskbar's indicator */
+static void
+sticky_publish(void)
+{
+	static int last = -1;
+	const char *dir = getenv("XDG_RUNTIME_DIR");
+	char path[512], tmp[520];
+	unsigned latched = 0, locked = 0;
+	FILE *f;
+
+	if (!(conf.sticky & SKF_INDICATOR) || !dir || !*dir) {
+		return;
+	}
+	for (size_t m = 0; m < NMODS; m++) {
+		if (mstate[m].state == M_LATCHED) {
+			latched |= 1u << m;
+		} else if (mstate[m].state == M_LOCKED) {
+			locked |= 1u << m;
+		}
+	}
+	int now = (int) (latched | locked << 8 | ((conf.sticky & SKF_STICKYKEYSON) ? 1u << 16 : 0));
+	if (now == last) {
+		return;
+	}
+	last = now;
+	snprintf(path, sizeof(path), "%s/sg-sticky-state", dir);
+	snprintf(tmp, sizeof(tmp), "%s.new", path);
+	if ((f = fopen(tmp, "w"))) {
+		fprintf(f, "latched=%u locked=%u on=%d\n", latched, locked, (conf.sticky & SKF_STICKYKEYSON) ? 1 : 0);
+		if (fclose(f) == 0) {
+			rename(tmp, path);
+		}
+	}
+}
+
+static void
+sticky_sound(struct cg_seat *seat, const char *what)
+{
+#ifndef SG_MUTANT_STICKY_SILENT
+	if (conf.sticky & SKF_AUDIBLEFEEDBACK) {
+		run_command(seat, what);
+	}
+#else
+	(void)seat;
+	(void)what;
+#endif
+}
+
 void
 accessx_notify_modifiers(struct cg_seat *seat, struct wlr_keyboard *keyboard)
 {
@@ -154,6 +214,7 @@ accessx_notify_modifiers(struct cg_seat *seat, struct wlr_keyboard *keyboard)
 #else
 	(void)sticky_mask;
 #endif
+	sticky_publish();
 	wlr_seat_set_keyboard(seat->seat, keyboard);
 	wlr_seat_keyboard_notify_modifiers(seat->seat, &m);
 }
@@ -192,6 +253,25 @@ sticky_key(struct cg_seat *seat, struct wlr_keyboard *keyboard, uint32_t time, u
 	bool pressed = state == WL_KEYBOARD_KEY_STATE_PRESSED;
 
 	if (mod < 0) {
+		/* two keys at once -- a modifier held down while this one is pressed: Sticky Keys
+		 * off (SKF_TWOKEYSOFF), as Windows; Settings writes it everywhere */
+		if (pressed && (conf.sticky & SKF_TWOKEYSOFF)) {
+			for (size_t m = 0; m < NMODS; m++) {
+#ifndef SG_MUTANT_NO_TWOKEYSOFF
+				if (mstate[m].held && mstate[m].state == M_NONE) {
+					conf.sticky &= ~SKF_STICKYKEYSON;
+					sticky_release(seat, keyboard, time, true);
+					for (size_t k = 0; k < NMODS; k++) {
+						mstate[k].held = mstate[k].alone = false;
+					}
+					sticky_publish();
+					run_command(seat, "sticky-twokeys");
+					send_key(seat, keyboard, time, keycode, state);
+					return true;
+				}
+#endif
+			}
+		}
 		/* any other key: the modifiers held for it go after its release */
 		for (size_t m = 0; m < NMODS; m++) {
 			mstate[m].alone = false;
@@ -212,11 +292,13 @@ sticky_key(struct cg_seat *seat, struct wlr_keyboard *keyboard, uint32_t time, u
 		case M_NONE:
 			mstate[mod].keycode = keycode;
 			mstate[mod].alone = true;
+			mstate[mod].held = true;
 			return false; /* down as ever */
 		case M_LATCHED:
 			mstate[mod].swallow_release = true;
 			if (conf.sticky & SKF_TRISTATE) {
 				mstate[mod].state = M_LOCKED;
+				sticky_sound(seat, "sticky-lock");
 			} else {
 				mstate[mod].unlock = true;
 			}
@@ -228,12 +310,16 @@ sticky_key(struct cg_seat *seat, struct wlr_keyboard *keyboard, uint32_t time, u
 		}
 		return false;
 	}
+	if (mstate[mod].keycode == keycode) {
+		mstate[mod].held = false;
+	}
 	if (mstate[mod].swallow_release) {
 		mstate[mod].swallow_release = false;
 		if (mstate[mod].unlock) {
 			mstate[mod].unlock = false;
 			mstate[mod].state = M_NONE;
 			send_key(seat, keyboard, time, mstate[mod].keycode, WL_KEYBOARD_KEY_STATE_RELEASED);
+			sticky_sound(seat, "sticky-off");
 		}
 		accessx_notify_modifiers(seat, keyboard);
 		return true;
@@ -242,6 +328,7 @@ sticky_key(struct cg_seat *seat, struct wlr_keyboard *keyboard, uint32_t time, u
 		/* pressed and released on its own: it stays down for the next key */
 		mstate[mod].alone = false;
 		mstate[mod].state = M_LATCHED;
+		sticky_sound(seat, "sticky-latch");
 		accessx_notify_modifiers(seat, keyboard);
 		return true;
 	}
@@ -607,6 +694,12 @@ accessx_set_conf(struct cg_seat *seat, const struct accessx_conf *c)
 		clock_gettime(CLOCK_MONOTONIC, &now);
 		sticky_release(seat, kb, now.tv_sec * 1000 + now.tv_nsec / 1000000, true);
 	}
+	if (!sticky_was && (conf.sticky & SKF_STICKYKEYSON)) {
+		for (size_t m = 0; m < NMODS; m++) {
+			mstate[m].held = mstate[m].alone = false;
+		}
+	}
+	sticky_publish();
 	fprintf(stderr, "sg-compositor: accessx: sticky=%u filter=%u wait=%u delay=%u repeat=%u bounce=%u toggle=%u mouse=%u\n",
 		conf.sticky, conf.filter, conf.filter_wait, conf.filter_delay, conf.filter_repeat, conf.filter_bounce,
 		conf.toggle, conf.mouse);

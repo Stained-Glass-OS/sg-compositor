@@ -16,12 +16,17 @@
 #      Caps Lock sounds "tone-high", again "tone-low"
 #   7. Mouse Keys (mousekeys=63): the keypad's 6 held moves the pointer, 5
 #      clicks, - then 5 the right button; off, 5 types again
+#   8. Sticky Keys' extras: the indicator's state file ($XDG_RUNTIME_DIR/
+#      sg-sticky-state: latched, locked); SKF_AUDIBLEFEEDBACK's sounds
+#      (sticky-latch/lock/off), none without it; SKF_TWOKEYSOFF: a modifier held
+#      while another key is pressed turns Sticky Keys off ("sticky-twokeys")
 #
 # A compositor built with -Dtest-tablet=true has a keyboard fed from the test
 # FIFO ("kplug", "key CODE 1|0"). Headless, its own XDG_RUNTIME_DIR and
 # XDG_CONFIG_HOME. RUN IT IN A QA VM ONLY: it starts a compositor (never on the
 # host beside the person's session; it refuses when one is there).
-#   --mutant NAME: built with SG_MUTANT_NAME; must fail (NO_ACCESSX, NO_SHIFT5, STICKY_NO_MODS, NO_MOUSEKEYS).
+#   --mutant NAME: built with SG_MUTANT_NAME; must fail (NO_ACCESSX, NO_SHIFT5, STICKY_NO_MODS, NO_MOUSEKEYS,
+#   STICKY_SILENT, NO_TWOKEYSOFF).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 B=${SG_ACCESSX_BUILD:-$HERE/build-pen}
@@ -141,6 +146,26 @@ expect "Mouse Keys: - then 5 clicks the right button" "$(got)" "button 3 press b
 conf "mousekeys=62"
 clear; keys "key 76 1" "key 76 0"
 expect "Mouse Keys off: 5 is the keypad's key again" "$(got)" "press 84 0 release 84 0"
+
+# --- 8. Sticky Keys' extras ---
+conf sticky=511
+clear; keys "$SH" "$SHU"; sleep 0.3
+expect "the indicator's state: Shift latched" "$(cat "$XDG_RUNTIME_DIR/sg-sticky-state" 2>/dev/null)" "latched=1 locked=0 on=1"
+keys "$SH" "$SHU"; sleep 0.3
+expect "... locked" "$(cat "$XDG_RUNTIME_DIR/sg-sticky-state" 2>/dev/null)" "latched=0 locked=1 on=1"
+keys "$SH" "$SHU"; sleep 0.5
+expect "SKF_AUDIBLEFEEDBACK: latching, locking and letting go sound" "$(tr '\n' ' ' < "$T/cmd.log" | sed 's/ $//')" \
+    "sticky-latch sticky-lock sticky-off"
+conf sticky=415
+clear; keys "$SH" "$SHU" "$A" "$AU"; sleep 0.5
+expect "... and are silent without it" "$(cat "$T/cmd.log")" ""
+conf sticky=511
+clear; keys "$SH" "$A" "$AU" "$SHU"; sleep 0.5
+expect "SKF_TWOKEYSOFF: Shift held while A is pressed -- Sticky Keys off (Settings told)" "$(grep -c '^sticky-twokeys$' "$T/cmd.log")" "1"
+expect "... the chord typed as it was" "$(got)" "press 50 0 press 38 1 release 38 1 release 50 1"
+clear; keys "$SH" "$SHU" "$A" "$AU"
+expect "... and Shift no longer stays down" "$(got)" "press 50 0 release 50 1 press 38 0 release 38 0"
+expect "... the indicator told it is off" "$(cat "$XDG_RUNTIME_DIR/sg-sticky-state" 2>/dev/null)" "latched=0 locked=0 on=0"
 
 [ $RC = 0 ] && echo "accessx-gate: all passed" || { echo "accessx-gate: FAILED"; tail -20 "$T/log"; }
 exit $RC
