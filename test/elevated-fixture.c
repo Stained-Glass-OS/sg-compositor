@@ -52,6 +52,7 @@
 #include <unistd.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <X11/Xatom.h>
 #include <X11/extensions/XTest.h>
 
 static int x_errors;
@@ -341,6 +342,41 @@ adversary(const char *elevated_display, const char *elevated_window)
 	return 0;
 }
 
+/* A window that opens maximised, as Wine maps one the program remembers
+ * maximised (Revo Uninstaller): _NET_WM_STATE is set before the map. Logs
+ * the size the window manager gives it. */
+static int
+maxtarget(const char *log)
+{
+	Display *d = XOpenDisplay(NULL);
+	FILE *f = fopen(log, "a");
+	if (!d || !f) {
+		return 1;
+	}
+	int s = DefaultScreen(d);
+	Window w = XCreateSimpleWindow(d, RootWindow(d, s), 200, 150, 300, 200, 0, 0, BlackPixel(d, s));
+	XSizeHints hints = {.flags = USPosition | PPosition, .x = 200, .y = 150};
+	XSetWMNormalHints(d, w, &hints);
+	XStoreName(d, w, "sg-elevated-maximised");
+	Atom st[2] = {XInternAtom(d, "_NET_WM_STATE_MAXIMIZED_VERT", False),
+		      XInternAtom(d, "_NET_WM_STATE_MAXIMIZED_HORZ", False)};
+	XChangeProperty(d, w, XInternAtom(d, "_NET_WM_STATE", False), XA_ATOM, 32, PropModeReplace,
+			(unsigned char *) st, 2);
+	XSelectInput(d, w, StructureNotifyMask);
+	XMapWindow(d, w);
+	XFlush(d);
+	fprintf(f, "WINDOW %lu\n", (unsigned long) w);
+	fflush(f);
+	for (;;) {
+		XEvent ev;
+		XNextEvent(d, &ev);
+		if (ev.type == ConfigureNotify) {
+			fprintf(f, "SIZE %d %d\n", ev.xconfigure.width, ev.xconfigure.height);
+			fflush(f);
+		}
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -361,6 +397,9 @@ main(int argc, char **argv)
 	}
 	if (argc == 3 && !strcmp(argv[1], "popup")) {
 		return popup(argv[2]);
+	}
+	if (argc == 3 && !strcmp(argv[1], "maxtarget")) {
+		return maxtarget(argv[2]);
 	}
 	if (argc == 3 && !strcmp(argv[1], "keypoll")) {
 		return keypoll(argv[2]);

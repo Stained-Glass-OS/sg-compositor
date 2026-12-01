@@ -1,3 +1,18 @@
+sg-compositor (0.2.0+sg92) unstable; urgency=medium
+
+  * apps13 (ledger i0715): an elevated window that opens maximised fills the work area. Wine maps a
+    window the program remembers maximised (Revo Uninstaller) with _NET_WM_STATE already set and lays
+    the program out for the work area; the elevated display's window manager kept the window's restored
+    size, so the program was cut off at the right and bottom (no caption buttons, description panel or
+    status bar). Maximise (at map, on request, after a layout change) now gives the screen less the
+    taskbar strip, as Windows and the session's own windows do; it was the whole output (a black band
+    under a maximised elevated program). Gate test/elevated-maxmap-gate.sh (make test-elevmaxmap, QA
+    VM; SG_FIXTURE_BIN for a VM without X headers): sg88 and the mutant
+    -DSG_MUTANT_ELEVATED_MAP_UNMAXIMIZED FAIL (300x200 at 200,150), fixed PASS (1280x680 at 0,0);
+    Revo opened elevated in the VM: 1600x860 with its caption buttons, panels and status bar.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Tue, 01 Dec 2026 00:20:00 -0800
+
 sg-compositor (0.2.0+sg91) unstable; urgency=medium
 
   * access2 (ledger i1275): Sticky Keys' extras (accessx.c), as Windows':

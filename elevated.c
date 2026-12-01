@@ -568,6 +568,39 @@ elevated_view_focused(struct cg_view *view)
 	elevated_raise(view);
 }
 
+/* Where a maximised elevated window lives, as on Windows: its screen less
+ * the taskbar's strip (the work area the program itself was told). */
+static void
+elevated_work_area(struct cg_view *view, struct wlr_box *box)
+{
+	view_get_output_box(view, box);
+	box->height -= DECOR_TASKBAR_H;
+}
+
+static void
+elevated_set_maximized(struct cg_view *view, bool want)
+{
+	struct wlr_xwayland_surface *xs = xsurface_of(view);
+	struct wlr_box box;
+
+	if (want) {
+		elevated_work_area(view, &box);
+		if (!view->maximized) {
+			view->restore = (struct wlr_box){view->lx, view->ly, xs->width, xs->height};
+		}
+		view->maximized = true;
+		wlr_xwayland_surface_configure(xs, box.x, box.y, box.width, box.height);
+		wlr_xwayland_surface_set_maximized(xs, true);
+		view_move_to(view, box.x, box.y);
+	} else {
+		view->maximized = false;
+		wlr_xwayland_surface_configure(xs, view->restore.x, view->restore.y, view->restore.width,
+					       view->restore.height);
+		wlr_xwayland_surface_set_maximized(xs, false);
+		view_move_to(view, view->restore.x, view->restore.y);
+	}
+}
+
 void
 elevated_view_mapped(struct cg_view *view)
 {
@@ -575,6 +608,20 @@ elevated_view_mapped(struct cg_view *view)
 	struct wlr_box box;
 	int x = xs->x, y = xs->y;
 
+#ifndef SG_MUTANT_ELEVATED_MAP_UNMAXIMIZED
+	if (!xs->override_redirect && xs->maximized_vert && xs->maximized_horz) {
+		/* A window that opens maximised (_NET_WM_STATE set before it was
+		 * mapped: Revo Uninstaller remembers it) is sized to the work area
+		 * now; it kept its restored size and the program, which laid itself
+		 * out for the work area, was cut off at the right and bottom. */
+		view->restore = (struct wlr_box){x, y, xs->width, xs->height};
+		elevated_set_maximized(view, true);
+		elevated_raise(view);
+		wlr_log(WLR_INFO, "elevated display :%d: window 0x%x mapped maximised", view->elevated->id,
+			(unsigned) xs->window_id);
+		return;
+	}
+#endif
 	view_get_layout_box(view, &box);
 	if (!xs->override_redirect &&
 	    (x < box.x || y < box.y || x > box.x + box.width - 48 || y > box.y + box.height - 32)) {
@@ -600,12 +647,13 @@ elevated_view_place(struct cg_view *view)
 	struct wlr_xwayland_surface *xs = xsurface_of(view);
 	struct wlr_box box;
 
-	view_get_layout_box(view, &box);
 	if (view->maximized) {
+		elevated_work_area(view, &box);
 		wlr_xwayland_surface_configure(xs, box.x, box.y, box.width, box.height);
 		view_move_to(view, box.x, box.y);
 		return;
 	}
+	view_get_layout_box(view, &box);
 	if (!xs->override_redirect) {
 		wlr_xwayland_surface_configure(xs, box.x + view->rx, box.y + view->ry, xs->width, xs->height);
 	}
@@ -823,26 +871,12 @@ handle_request_maximize(struct wl_listener *listener, void *data)
 	struct wlr_xwayland_surface *xs = xv->xwayland_surface;
 	struct cg_view *view = &xv->view;
 	bool want = xs->maximized_vert && xs->maximized_horz;
-	struct wlr_box box;
 	(void) data;
 
 	if (want == view->maximized) {
 		return;
 	}
-	view_get_output_box(view, &box);
-	if (want) {
-		view->restore = (struct wlr_box){view->lx, view->ly, xs->width, xs->height};
-		view->maximized = true;
-		wlr_xwayland_surface_configure(xs, box.x, box.y, box.width, box.height);
-		wlr_xwayland_surface_set_maximized(xs, true);
-		view_move_to(view, box.x, box.y);
-	} else {
-		view->maximized = false;
-		wlr_xwayland_surface_configure(xs, view->restore.x, view->restore.y, view->restore.width,
-					       view->restore.height);
-		wlr_xwayland_surface_set_maximized(xs, false);
-		view_move_to(view, view->restore.x, view->restore.y);
-	}
+	elevated_set_maximized(view, want);
 }
 
 static void
