@@ -61,6 +61,7 @@
 #include "idle_inhibit_v1.h"
 #include "backdrop.h"
 #include "basicdisplay.h"
+#include "osd.h"
 #include "output.h"
 #include "public_capture.h"
 #include "seat.h"
@@ -518,6 +519,8 @@ main(int argc, char *argv[])
 	server.elevated_tree = wlr_scene_tree_create(&server.scene->tree);
 	/* capture borders: above every window, below the dimming and the secure layers */
 	server.capture_border_tree = wlr_scene_tree_create(&server.scene->tree);
+	/* the volume indicator (osd.c): over the windows too, below the dimming and the secure layers */
+	osd_init(&server);
 	server.dim_rect = wlr_scene_rect_create(&server.scene->tree, 1, 1, (float[4]) {0, 0, 0, 0.62f});
 	if (server.dim_rect) {
 		wlr_scene_node_set_enabled(&server.dim_rect->node, false);

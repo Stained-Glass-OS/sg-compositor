@@ -12,6 +12,7 @@
 #include "config.h"
 
 #include <assert.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <linux/input-event-codes.h>
 #include <stdlib.h>
@@ -49,6 +50,7 @@
 #include "accessx.h"
 #include "decor.h"
 #include "elevated.h"
+#include "osd.h"
 #include "output.h"
 #include "seat.h"
 #include "session_x11.h"
@@ -826,18 +828,79 @@ mark_consumed(xkb_keycode_t keycode)
 /* The volume keys: sg-settingsctl (sg-session) steps the default output and
  * plays the chime at the new level, or toggles mute. Windows' shell answers
  * them; nothing here did, and a laptop's volume keys did nothing (David
- * 2026-10-02). Not waited for: the keyboard stays the compositor's. */
+ * 2026-10-02). Not waited for: the keyboard stays the compositor's. Its
+ * answer -- VOLUME n, MUTED yes|no -- comes back on a pipe the event loop
+ * reads, and the volume indicator shows it (osd.c, GitHub #29). */
 #ifndef SG_MUTANT_NO_VOLUME_KEYS
-static void
-volume_key(const char *verb, const char *dir)
+struct volume_answer {
+	struct wl_event_source *source;
+	char buf[512];
+	size_t len;
+};
+
+static int
+volume_answer_read(int fd, uint32_t mask, void *data)
 {
+	struct volume_answer *a = data;
+	ssize_t n = 0;
+	if (mask & WL_EVENT_READABLE) {
+		n = read(fd, a->buf + a->len, sizeof(a->buf) - 1 - a->len);
+		if (n > 0) {
+			a->len += (size_t) n;
+			if (a->len < sizeof(a->buf) - 1) {
+				return 0;
+			}
+		} else if (n < 0 && (errno == EAGAIN || errno == EINTR)) {
+			return 0;
+		}
+	}
+	/* all of it (the end, an error or a full buffer) */
+	a->buf[a->len] = 0;
+	int volume = -1;
+	bool muted = false;
+	for (char *line = strtok(a->buf, "\n"); line; line = strtok(NULL, "\n")) {
+		if (!strncmp(line, "VOLUME ", 7)) {
+			volume = atoi(line + 7);
+		} else if (!strcmp(line, "MUTED yes")) {
+			muted = true;
+		}
+	}
+	if (volume >= 0) {
+		osd_volume(volume, muted);
+	}
+	wl_event_source_remove(a->source);
+	close(fd);
+	free(a);
+	return 0;
+}
+
+static void
+volume_key(struct cg_server *server, const char *verb, const char *dir)
+{
+	int fds[2] = {-1, -1};
+	struct volume_answer *a = calloc(1, sizeof(*a));
+	if (a && pipe(fds) == 0) {
+		fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+		fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+		fcntl(fds[0], F_SETFL, O_NONBLOCK);
+	} else {
+		fds[0] = fds[1] = -1;
+	}
 	pid_t pid = fork();
 	if (pid < 0) {
+		if (fds[0] >= 0) {
+			close(fds[0]);
+			close(fds[1]);
+		}
+		free(a);
 		return;
 	}
 	if (pid == 0) {
 		if (fork() == 0) {
 			setsid();
+			if (fds[1] >= 0) {
+				dup2(fds[1], STDOUT_FILENO);   /* the copy is no close-on-exec */
+			}
 			closefrom(3);
 			if (dir) {
 				execlp("sg-settingsctl", "sg-settingsctl", "sound", verb, dir, "--chime", (char *) NULL);
@@ -849,6 +912,17 @@ volume_key(const char *verb, const char *dir)
 		_exit(0);
 	}
 	waitpid(pid, NULL, 0);
+	if (fds[0] < 0) {
+		free(a);
+		return;
+	}
+	close(fds[1]);
+	a->source = wl_event_loop_add_fd(wl_display_get_event_loop(server->wl_display), fds[0], WL_EVENT_READABLE,
+					 volume_answer_read, a);
+	if (!a->source) {
+		close(fds[0]);
+		free(a);
+	}
 }
 #endif
 
@@ -884,11 +958,11 @@ handle_reserved_key(struct cg_seat *seat, uint32_t modifiers, const xkb_keysym_t
 	for (int i = 0; i < nsyms; i++) {
 #ifndef SG_MUTANT_NO_VOLUME_KEYS
 		if (syms[i] == XKB_KEY_XF86AudioRaiseVolume || syms[i] == XKB_KEY_XF86AudioLowerVolume) {
-			volume_key("step", syms[i] == XKB_KEY_XF86AudioRaiseVolume ? "up" : "down");
+			volume_key(seat->server, "step", syms[i] == XKB_KEY_XF86AudioRaiseVolume ? "up" : "down");
 			return true;
 		}
 		if (syms[i] == XKB_KEY_XF86AudioMute) {
-			volume_key("mute-toggle", NULL);
+			volume_key(seat->server, "mute-toggle", NULL);
 			return true;
 		}
 #endif

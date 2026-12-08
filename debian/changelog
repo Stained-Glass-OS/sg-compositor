@@ -1,3 +1,29 @@
+sg-compositor (0.2.0+sg94) unstable; urgency=medium
+
+  * The volume indicator (ledger i1446, GitHub #29): Windows 10 shows the
+    volume at the top left of the screen when the volume keys change it;
+    nothing did here. The volume keys are the compositor's (seat.c runs
+    sg-settingsctl for them), so osd.c draws it: a dark box at 56,60 of
+    every monitor, at the monitor's own scale (the compositor's, times the
+    session's recommended one for its lines: 1440 lines 125%, as Windows
+    draws it at the monitor's DPI; a scale picked in Settings for one
+    monitor is not followed yet) -- the level as a number, a
+    vertical bar in the accent Settings keeps for Linux programs
+    (settings.json "look", else Stained Glass purple) with its thumb, grey
+    above, and the speaker with one to three waves, crossed out when muted
+    -- for 2.5 s after the last key, over every window (full-screen ones
+    too), below the dimming and the secure layers, and not shown while a
+    lock screen or secure prompt is up. sg-settingsctl's answer (VOLUME n,
+    MUTED yes|no; sg-session 0.1.0-328 says both for a step and for mute)
+    comes back on a pipe the event loop reads; the keyboard is never waited
+    on. Gate test/volosd-gate.sh (make test-volosd, QA VM: two headless
+    displays, 1440 lines and 720 at 200%); mutants SG_MUTANT_NO_VOLUME_OSD,
+    SG_MUTANT_OSD_NO_MUTE_CROSS, SG_MUTANT_OSD_NO_DPI; volkeys passes.
+    Verified in a two-head QA VM (1080p and 1440p): the real volume keys
+    show it on both monitors, crossed out after Mute.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Mon, 07 Dec 2026 17:30:00 -0800
+
 sg-compositor (0.2.0+sg93) unstable; urgency=medium
 
   * multimon3 (ledger i1330, GitHub #17): no second modeset after the first
