@@ -1,3 +1,22 @@
+sg-compositor (0.2.0+sg95) unstable; urgency=medium
+
+  * Elevated windows take turns in front with the session's windows, as on
+    Windows (GitHub #36): an elevated program's windows (the Registry
+    Editor) stayed above every session window until minimized, and the
+    session's menus (a tray icon's, the desktop's) opened behind them. Their
+    layer now comes in front when one of them takes the focus (a click, its
+    taskbar button's ACTIVATE, a new window of it) and goes behind the
+    session's once a session view takes it (a click on the desktop or a
+    session window, Alt+Tab, XDESKTOP); the lock screen and consent prompt
+    stay above both. test/elevated-gate.sh: where the session's window and
+    the elevated one overlap, a click on the session's puts it in front and
+    a click there reaches it; ACTIVATE brings the elevated one back
+    (0.2.0+sg94 and mutant SG_MUTANT_ELEVATED_ALWAYS_ON_TOP fail; run in the
+    QA VM), and verified with the elevated Registry Editor, the desktop's
+    menu and Discord in the QA VM.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Thu, 10 Dec 2026 12:12:18 -0800
+
 sg-compositor (0.2.0+sg94) unstable; urgency=medium
 
   * The volume indicator (ledger i1446, GitHub #29): Windows 10 shows the

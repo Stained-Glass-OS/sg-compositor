@@ -304,9 +304,15 @@ its window manager:
   client before `elevated_adopt()` has recorded it (the session's Xwayland
   bound one and died); the xwm destroys itself on hang-up but leaves
   `xwayland->xwm` dangling (detected by the seat it dropped).
-- **Its windows**: a scene layer of their own, above every session window
-  (a session program can neither cover nor imitate an elevated window's
-  place) and below privileged views. Managed windows go where they ask
+- **Its windows**: a scene layer of their own, below privileged views, that
+  takes turns with the session's windows as on Windows (sg95, GitHub #36):
+  in front while an elevated window has the focus (`elevated_view_focused`,
+  `ACTIVATE`), behind the session's layer once a session view takes it
+  (`elevated_session_focused` from `seat_set_focus`: a click, Alt+Tab,
+  XDESKTOP). It used to stay above every session window (so a session
+  program could not cover it), and the session's menus opened behind it;
+  Windows lets any window cover an elevated one. Behind the session means
+  hidden: all Wine windows live in one desktop window. Managed windows go where they ask
   (`request_configure`), are moved and resized by `_NET_WM_MOVERESIZE` (Wine
   sends it for a drag on its title bar; SYSTEM's HKCU has `Decorated=N`, so
   Wine draws the caption), minimised (hidden) and maximised. They keep their

@@ -2752,6 +2752,8 @@ seat_set_focus(struct cg_seat *seat, struct cg_view *view)
 	}
 	if (view->elevated) {
 		elevated_view_focused(view);
+	} else {
+		elevated_session_focused(server, view);
 	}
 
 	view_activate(view, true);

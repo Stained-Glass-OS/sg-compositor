@@ -17,10 +17,15 @@
  *   - Its windows are composited into the desktop as ordinary windows: placed
  *     where they ask, moved and resized by their title bars and borders
  *     (_NET_WM_MOVERESIZE), minimised, maximised, focused by a click. They
- *     stack above every session window, so a session program can neither
- *     cover nor imitate an elevated window's place on screen, and below the
- *     lock screen and consent prompt. While the machine is locked they are
- *     hidden and get no input, like any session window.
+ *     take turns in front with the session's windows, as on Windows, where an
+ *     elevated window is one window among the others: in front while one of
+ *     them has the focus (a click on it, its taskbar button, Alt+Tab, a new
+ *     window of it), behind the session's once the session takes the focus
+ *     (a click on its desktop or one of its windows, Alt+Tab) -- they stayed
+ *     above everything, the session's windows and menus behind them
+ *     (GitHub #36). Always below the lock screen and consent prompt. While
+ *     the machine is locked they are hidden and get no input, like any
+ *     session window.
  *   - The user's keyboard and pointer reach them through this compositor. No
  *     session program can: they are not on the session's X server, their X
  *     server admits only the SYSTEM account, and input injection and screen
@@ -562,10 +567,47 @@ elevated_focus_session(struct cg_server *server)
 	}
 }
 
+/* The elevated displays' layer in front of the session's windows, or behind
+ * them. All of the session's Wine windows live in one desktop window, so
+ * behind them means hidden until one of the elevated windows is brought
+ * forward again (its taskbar button, Alt+Tab, a click while it shows), as
+ * the session's Linux windows take turns with that desktop (XDESKTOP). */
+static void
+elevated_layer_front(struct cg_server *server, bool front)
+{
+	if (!server->elevated_tree || !server->normal_tree) {
+		return;
+	}
+	if (front) {
+		wlr_scene_node_place_above(&server->elevated_tree->node, &server->normal_tree->node);
+	} else {
+		wlr_scene_node_place_below(&server->elevated_tree->node, &server->normal_tree->node);
+	}
+}
+
 void
 elevated_view_focused(struct cg_view *view)
 {
+	elevated_layer_front(view->server, true);
 	elevated_raise(view);
+}
+
+/* A session window took the focus: the elevated windows go behind the
+ * session's, as any window behind the one activated on Windows (GitHub #36:
+ * the Registry Editor stayed in front of every window and menu). Not for
+ * the lock screen or a consent prompt, which are above both. */
+void
+elevated_session_focused(struct cg_server *server, struct cg_view *view)
+{
+#ifndef SG_MUTANT_ELEVATED_ALWAYS_ON_TOP
+	if (view->elevated || lock_view_is_privileged(&server->lock, view)) {
+		return;
+	}
+	elevated_layer_front(server, false);
+#else
+	(void) server;
+	(void) view;
+#endif
 }
 
 /* Where a maximised elevated window lives, as on Windows: its screen less
@@ -684,6 +726,7 @@ elevated_activate(struct cg_server *server, int id, unsigned long window)
 		if (view->elevated && view->elevated->id == id && xsurface_of(view)->window_id == window) {
 			view_restore(view);
 			seat_set_focus(server->seat, view);
+			elevated_layer_front(server, true);
 			elevated_raise(view);
 			return true;
 		}

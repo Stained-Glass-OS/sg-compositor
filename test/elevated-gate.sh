@@ -11,7 +11,9 @@
 #      reaches it -- and not the session
 #   2. a session program cannot drive or read it: no connection to its X
 #      server, XTEST and XSendEvent reach nothing, XGetImage sees nothing
-#   3. Alt+Tab leaves it for the session; ACTIVATE (the taskbar) brings it back
+#   3. Alt+Tab leaves it for the session, whose window then covers it, as on
+#      Windows (GitHub #36: it stayed above every session window and menu);
+#      ACTIVATE (the taskbar) brings it back in front
 #   4. clipboard: elevated -> session text is offered; session -> elevated
 #      only after the user's own input in the elevated window, text only
 #   5. a lock hides it and keeps its keys; it comes back on unlock
@@ -178,7 +180,9 @@ case "$r" in *" focused "*) pass "and it kept the focus" ;; *) fail "it lost the
 type_keys -M alt -k Tab -m alt
 sleep 1
 r=$(row)
-case "$r" in *" shown - "*) pass "Alt+Tab in it goes back to the session (it stays on screen)" ;; *) fail "Alt+Tab: [$r]" ;; esac
+case "$r" in *" shown - "*) pass "Alt+Tab in it goes back to the session (it stays shown, not minimized)" ;; *) fail "Alt+Tab: [$r]" ;; esac
+magenta() { as_e WAYLAND_DISPLAY="$T/priv.sock" grim "$T/e/screen.png" 2>/dev/null
+    convert "$T/e/screen.png" -crop "$1" -fill black +opaque '#ff00ff' -format '%[fx:mean*w*h]' info: 2>/dev/null | cut -d. -f1; }
 k0=$(keys); w0=$(skeys)
 type_keys "zz"
 sleep 1
@@ -214,7 +218,12 @@ sleep 1
     && pass "and ACTIVATE brings it back, focused" || fail "restore: [$(row)]"
 
 # The real pointer (the privileged virtual pointer): a click on it after the
-# session had the focus gives it back the focus; a drag moves it.
+# session had the focus gives it back the focus; a drag moves it -- partly over
+# the session's window (centred, 490,244 300x232). Where the two overlap, it
+# shows while it has the focus; a click on the session's window puts the
+# session's in front of it there, as on Windows (GitHub #36: it stayed on top
+# of every session window and menu), and a click there reaches the session's
+# window; ACTIVATE (its taskbar button) brings it in front again.
 type_keys -M alt -k Tab -m alt
 sleep 1
 ptr m 640 360 d u
@@ -227,6 +236,23 @@ case "$r" in
     *" 300 230 300 200 shown focused "*) pass "the pointer focuses it and drags it (moved by 100,80) [$r]" ;;
     *) fail "click and drag: [$r]" ;;
 esac
+OVER=90x140+500+280    # inside both windows
+[ "$(magenta $OVER)" -gt 5000 ] && pass "focused, it shows in front of the session's window where they overlap" \
+    || fail "focused, it is not in front where the windows overlap ($(magenta $OVER) magenta)"
+ptr m 700 450 d u
+sleep 1
+case "$(row)" in *" shown - "*) : ;; *) fail "a click on the session's window did not take the focus: [$(row)]" ;; esac
+mag=$(magenta $OVER)
+[ "${mag:-1}" -eq 0 ] && pass "a click on the session's window puts that window in front of it" \
+    || fail "it stays in front of the session's window that has the focus (${mag:-?} magenta)"
+ptr m 540 350 d u
+sleep 1
+case "$(row)" in *" shown - "*) pass "a click where they overlap reaches the session's window in front, not it" ;;
+    *) fail "a click on the covered part focused it: [$(row)]" ;; esac
+ctl "ACTIVATE ${EDPY#:} $WIN" >/dev/null
+sleep 1
+[ "$(magenta $OVER)" -gt 5000 ] && pass "ACTIVATE (its taskbar button) brings it in front again" \
+    || fail "after ACTIVATE it is still behind ($(magenta $OVER) magenta)"
 ptr m 400 280 d m 300 200 u    # and back where it was, for what follows
 sleep 1
 
@@ -276,6 +302,7 @@ case "$(row)" in *" shown "*) pass "unlocked: it is back" ;; *) fail "unlocked: 
 # re-creates a GTK program's main window): the compositor shows the dialog on
 # top, and the elevated X server must route the click to it too, not to the
 # main window under it (BleachBit's "Font check" took no clicks).
+ctl "ACTIVATE ${EDPY#:} $WIN" >/dev/null    # in front (after the unlock the session may have the focus)
 as_e DISPLAY="$EDPY" XAUTHORITY="$EAUTH" "$T/fx" dialog "$T/e/dialog.log" >/dev/null 2>&1 &
 _w=0; while ! grep -q '^MAPPED' "$T/e/dialog.log" 2>/dev/null && [ $_w -lt 30 ]; do sleep 0.5; _w=$((_w+1)); done
 sleep 1

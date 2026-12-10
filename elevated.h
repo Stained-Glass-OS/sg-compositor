@@ -81,6 +81,8 @@ void elevated_view_mapped(struct cg_view *view);
 void elevated_view_place(struct cg_view *view);
 
 void elevated_view_focused(struct cg_view *view);
+/* a session view took the focus: the elevated windows go behind the session's */
+void elevated_session_focused(struct cg_server *server, struct cg_view *view);
 void elevated_focus_session(struct cg_server *server);
 
 struct cg_xwayland_view;
