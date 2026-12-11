@@ -6,6 +6,12 @@
 # darkened, until the prompt covers them -- still out of reach of the
 # keyboard and pointer (secure-gate.sh). RELEASE lifts the dimming; a LOCK
 # still hides every window.
+# GitHub #37: once the prompt says where its window is (SECURERECT), a still
+# picture of the desktop the compositor took as the prompt engaged is shown,
+# dimmed, over the prompt's black screen round that window -- the window
+# closed meanwhile still shows in it; inside the prompt's rectangle, the
+# prompt's own screen. Not while no prompt is up. Mutant
+# SG_MUTANT_BACKDROP_BLACK (the old black).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 COMP="${SG_COMPOSITOR_BIN:-$HERE/build/sg-compositor}"
@@ -19,7 +25,7 @@ for t in grim convert xterm Xwayland python3; do command -v "$t" >/dev/null || {
 
 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
     "$COMP" -L "$T/priv.sock" -C "$T/ctl.sock" -U "$(id -u)" -- \
-    sh -c "echo \$\$ > $T/client; xterm -geometry 80x24 -bg '#ff0000' -fg '#ff0000' -e sleep 600 & echo up > $T/d; exec sleep 600" \
+    sh -c "echo \$\$ > $T/client; xterm -geometry 80x24 -bg '#ff0000' -fg '#ff0000' -e sleep 600 & echo \$! > $T/xterm; echo up > $T/d; exec sleep 600" \
     >"$T/log" 2>&1 &
 CP=$!
 _w=0; while [ ! -s "$T/d" ] && [ $_w -lt 50 ]; do sleep 0.2; _w=$((_w+1)); done
@@ -41,6 +47,24 @@ r=$(px secure $CX $CY | cut -d, -f1)
 [ "$(px secure 5 5)" != "$back" ] && [ "$(px secure 5 5)" != "0,0,0" ] && pass "and the backdrop beside it, dimmed too ($(px secure 5 5))" || fail "backdrop under the prompt: $(px secure 5 5) (was $back)"
 [ "$(ctl RELEASE)" = "OK unlocked" ] && shot released || fail "RELEASE refused"
 [ "$(px released $CX $CY)" = "255,0,0" ] && [ "$(px released 5 5)" = "$back" ] && pass "RELEASE: undimmed" || fail "released: $(px released $CX $CY) $(px released 5 5)"
+# --- the desktop's picture round the prompt (GitHub #37) ---
+[ "$(ctl 'SECURERECT 0 0 60 60')" = "ERR not secure" ] && pass "SECURERECT: nothing while no prompt is up" || fail "SECURERECT without a prompt"
+[ "$(ctl SECURE)" = "OK secure" ] || fail "SECURE refused (2)"
+kill "$(cat "$T/xterm")" 2>/dev/null; sleep 1.5
+shot gone
+[ "$(px gone $CX $CY)" != "255,0,0" ] && [ "$(px gone $CX $CY | cut -d, -f1)" -lt 40 ] \
+    && pass "the session's window closed under the prompt: gone from the live desktop ($(px gone $CX $CY))" || fail "after closing: $(px gone $CX $CY)"
+[ "$(ctl 'SECURERECT 0 0 60 60 bad')" = "ERR bad rectangle" ] && pass "(a malformed SECURERECT refused)" || fail "malformed SECURERECT"
+[ "$(ctl 'SECURERECT 0 0 60 60')" = "OK" ] && shot picture || fail "SECURERECT refused"
+r=$(px picture $CX $CY | cut -d, -f1)
+[ "$(px picture $CX $CY | cut -d, -f2-)" = "0,0" ] && [ "$r" -gt 40 ] && [ "$r" -lt 150 ] \
+    && pass "round the prompt: the desktop as it was when the prompt came, dimmed -- the closed window still in it ($(px picture $CX $CY))" \
+    || fail "round the prompt: $(px picture $CX $CY) (want the window, dimmed)"
+[ "$(px picture 30 30)" = "$(px gone 30 30)" ] && pass "inside the prompt's rectangle: the prompt's own screen ($(px picture 30 30))" \
+    || fail "inside the prompt's rectangle: $(px picture 30 30), want $(px gone 30 30)"
+[ "$(ctl RELEASE)" = "OK unlocked" ] && shot after || fail "RELEASE refused (2)"
+[ "$(px after $CX $CY)" = "$back" ] && pass "RELEASE: the picture goes with the prompt (the live desktop: $(px after $CX $CY))" \
+    || fail "after RELEASE: $(px after $CX $CY), want $back"
 [ "$(ctl LOCK)" = "OK locked" ] && shot locked || fail "LOCK refused"
 [ "$(px locked $CX $CY)" = "$back" ] && pass "a lock still hides the window: the backdrop, undimmed" || fail "locked: $(px locked $CX $CY) (backdrop $back)"
 [ "$(ctl SECURE)" = "ERR locked" ] && pass "(no secure prompt over a lock)" || fail "SECURE over a lock"

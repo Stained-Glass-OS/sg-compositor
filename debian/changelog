@@ -1,3 +1,26 @@
+sg-compositor (0.2.0+sg96) unstable; urgency=medium
+
+  * The consent prompt sits over a dimmed picture of the desktop, as on
+    Windows' secure desktop, instead of black (GitHub #37, ledger i1462;
+    David 2026-12-11: "dimmed is okay"). As the secure prompt engages, the
+    compositor renders every output once from its own scene (the secure
+    layers left out) -- the picture never leaves it; once the prompt says
+    where its windows are (SECURERECT on the control socket: the prompt's
+    account only, only while it is up, at most eight rectangles), the
+    picture is shown at Windows' dimming over the prompt's black screen
+    round them (secure_backdrop.c). Only the look: it is a still (nothing a
+    session program draws meanwhile reaches it), no capture a program can
+    make shows it (public captures stay black), no view is under it (a
+    click there reaches nothing), it goes on RELEASE or a lock, and without
+    SECURERECT (an older prompt) the screen stays as it was. Who answers,
+    the input and the timeout are unchanged. test/secure-dim-gate.sh (a
+    window closed under the prompt still in the picture; inside the
+    prompt's rectangle its own screen; sg95 and mutant
+    SG_MUTANT_BACKDROP_BLACK fail; QA VM), and verified with the real prompt
+    (sg-session 0.1.0-330) in the QA VM: Yes/No by keyboard and pointer.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Fri, 11 Dec 2026 14:19:54 -0800
+
 sg-compositor (0.2.0+sg95) unstable; urgency=medium
 
   * Elevated windows take turns in front with the session's windows, as on

@@ -1,0 +1,202 @@
+/*
+ * sg-compositor: the secure prompt's backdrop (GitHub #37).
+ *
+ * Windows' User Account Control prompt sits on the secure desktop over a dimmed
+ * picture of the person's desktop; ours sat on black. The consent prompt is a
+ * program on an X server of its own (sg-session's sg-consent-ui), whose screen is
+ * one opaque surface the size of the desktop, black but for the prompt's window.
+ *
+ * So the compositor itself takes the picture -- every output, rendered from its
+ * own scene as the secure prompt engages, before anything of the prompt is up --
+ * and, once the prompt says where its window is (SECURERECT on the control
+ * socket, from the prompt's account only, while the secure prompt is up), shows
+ * it dimmed over the prompt's black screen everywhere but that window. Only the
+ * look changes: the picture is a still, so nothing a session program draws
+ * meanwhile reaches the secure surface; it is never in any capture a program can
+ * make (public_capture.c gives programs black while the prompt is up); it takes
+ * no input (no view is under it: a click there reaches nothing); and it goes with
+ * the prompt. Without SECURERECT (an older prompt) the screen stays as it was.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+#define _GNU_SOURCE
+#include "secure_backdrop.h"
+
+#include <stdlib.h>
+#include <pixman.h>
+#include <wlr/render/swapchain.h>
+#include <wlr/types/wlr_buffer.h>
+#include <wlr/types/wlr_output.h>
+#include <wlr/types/wlr_output_layout.h>
+#include <wlr/types/wlr_scene.h>
+#include <wlr/util/log.h>
+
+#include "output.h"
+#include "server.h"
+
+/* Windows' dimming of the secure desktop's picture: about a third of its light */
+#define BACKDROP_LIGHT 0.38f
+
+#define MAX_SNAPSHOTS 8
+
+static struct snapshot {
+	struct wlr_buffer *buffer;
+	struct wlr_box box; /* the output in the layout */
+	float scale;
+} snapshots[MAX_SNAPSHOTS];
+static int n_snapshots;
+static struct wlr_scene_tree *backdrop;
+
+void
+secure_backdrop_clear(struct cg_server *server)
+{
+	(void) server;
+	if (backdrop) {
+		wlr_scene_node_destroy(&backdrop->node);
+		backdrop = NULL;
+	}
+	for (int i = 0; i < n_snapshots; i++) {
+		if (snapshots[i].buffer) {
+			wlr_buffer_unlock(snapshots[i].buffer);
+		}
+	}
+	n_snapshots = 0;
+}
+
+static struct wlr_buffer *
+render_output(struct cg_server *server, struct wlr_output *output)
+{
+	struct wlr_scene_output *scene_output = wlr_scene_get_scene_output(server->scene, output);
+	struct wlr_swapchain *swapchain;
+	struct wlr_output_state state;
+	struct wlr_buffer *buffer = NULL;
+
+	if (!scene_output || !output->swapchain || !output->allocator) {
+		return NULL;
+	}
+	if (!(swapchain = wlr_swapchain_create(output->allocator, output->width, output->height,
+					       &output->swapchain->format))) {
+		return NULL;
+	}
+	wlr_output_state_init(&state);
+	if (wlr_scene_output_build_state(scene_output, &state,
+					 &(struct wlr_scene_output_state_options){.swapchain = swapchain}) &&
+	    (state.committed & WLR_OUTPUT_STATE_BUFFER) && state.buffer) {
+		buffer = wlr_buffer_lock(state.buffer);
+	}
+	wlr_output_state_finish(&state);
+	wlr_swapchain_destroy(swapchain); /* the locked picture outlives it */
+	return buffer;
+}
+
+void
+secure_backdrop_snapshot(struct cg_server *server)
+{
+	struct cg_output *output;
+	bool privileged, border, dim;
+
+	secure_backdrop_clear(server);
+	/* the desktop as the person sees it, without what is not theirs */
+	privileged = server->privileged_tree->node.enabled;
+	border = server->capture_border_tree && server->capture_border_tree->node.enabled;
+	dim = server->dim_rect && server->dim_rect->node.enabled;
+	wlr_scene_node_set_enabled(&server->privileged_tree->node, false);
+	if (server->capture_border_tree) {
+		wlr_scene_node_set_enabled(&server->capture_border_tree->node, false);
+	}
+	if (server->dim_rect) {
+		wlr_scene_node_set_enabled(&server->dim_rect->node, false);
+	}
+	wl_list_for_each (output, &server->outputs, link) {
+		struct snapshot *s;
+		if (n_snapshots >= MAX_SNAPSHOTS || !output->wlr_output->enabled) {
+			continue;
+		}
+		s = &snapshots[n_snapshots];
+		wlr_output_layout_get_box(server->output_layout, output->wlr_output, &s->box);
+		s->scale = output->wlr_output->scale > 0 ? output->wlr_output->scale : 1;
+		if (wlr_box_empty(&s->box) || !(s->buffer = render_output(server, output->wlr_output))) {
+			continue;
+		}
+		n_snapshots++;
+	}
+	wlr_scene_node_set_enabled(&server->privileged_tree->node, privileged);
+	if (server->capture_border_tree) {
+		wlr_scene_node_set_enabled(&server->capture_border_tree->node, border);
+	}
+	if (server->dim_rect) {
+		wlr_scene_node_set_enabled(&server->dim_rect->node, dim);
+	}
+	wlr_log(WLR_INFO, "secure backdrop: %d output pictures taken", n_snapshots);
+}
+
+/* a piece of one output's picture, dimmed, at PIECE (layout coordinates) */
+static void
+add_piece(struct snapshot *s, const struct wlr_box *piece)
+{
+	struct wlr_scene_rect *black;
+	struct wlr_scene_buffer *picture;
+
+	if (wlr_box_empty(piece)) {
+		return;
+	}
+	black = wlr_scene_rect_create(backdrop, piece->width, piece->height, (float[4]) {0, 0, 0, 1});
+	if (black) {
+		wlr_scene_node_set_position(&black->node, piece->x, piece->y);
+	}
+#ifndef SG_MUTANT_BACKDROP_BLACK
+	picture = wlr_scene_buffer_create(backdrop, s->buffer);
+	if (!picture) {
+		return;
+	}
+	wlr_scene_buffer_set_source_box(picture, &(struct wlr_fbox){
+							 .x = (piece->x - s->box.x) * s->scale,
+							 .y = (piece->y - s->box.y) * s->scale,
+							 .width = piece->width * s->scale,
+							 .height = piece->height * s->scale,
+						 });
+	wlr_scene_buffer_set_dest_size(picture, piece->width, piece->height);
+	wlr_scene_buffer_set_opacity(picture, BACKDROP_LIGHT);
+	wlr_scene_node_set_position(&picture->node, piece->x, piece->y);
+#else
+	(void) picture;
+#endif
+}
+
+bool
+secure_backdrop_show(struct cg_server *server, const struct wlr_box *holes, int n_holes)
+{
+	if (!n_snapshots) {
+		return false;
+	}
+	if (backdrop) {
+		wlr_scene_node_destroy(&backdrop->node);
+	}
+	/* over the prompt's screen, under nothing else that is secure */
+	if (!(backdrop = wlr_scene_tree_create(&server->scene->tree))) {
+		return false;
+	}
+	wlr_scene_node_place_above(&backdrop->node, &server->privileged_tree->node);
+	for (int i = 0; i < n_snapshots; i++) {
+		struct snapshot *s = &snapshots[i];
+		pixman_region32_t region;
+		pixman_box32_t *rects;
+		int n;
+
+		/* the output less the prompt's windows */
+		pixman_region32_init_rect(&region, s->box.x, s->box.y, s->box.width, s->box.height);
+		for (int k = 0; k < n_holes; k++) {
+			pixman_region32_t hole;
+			pixman_region32_init_rect(&hole, holes[k].x, holes[k].y, holes[k].width, holes[k].height);
+			pixman_region32_subtract(&region, &region, &hole);
+			pixman_region32_fini(&hole);
+		}
+		rects = pixman_region32_rectangles(&region, &n);
+		for (int k = 0; k < n; k++) {
+			add_piece(s, &(struct wlr_box){rects[k].x1, rects[k].y1, rects[k].x2 - rects[k].x1,
+						       rects[k].y2 - rects[k].y1});
+		}
+		pixman_region32_fini(&region);
+	}
+	return true;
+}

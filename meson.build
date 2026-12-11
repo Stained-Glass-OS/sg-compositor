@@ -144,6 +144,7 @@ cage_sources = [
   'backdrop.c',
   'basicdisplay.c',
   'lock.c',
+  'secure_backdrop.c',
   'magnifier.c',
   'capture_border.c',
   'osd.c',

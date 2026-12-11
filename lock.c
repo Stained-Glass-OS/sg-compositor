@@ -48,6 +48,7 @@
 #include <wlr/util/log.h>
 
 #include "elevated.h"
+#include "secure_backdrop.h"
 #include "output.h"
 #include "seat.h"
 #include "server.h"
@@ -908,6 +909,54 @@ handle_control_connection(int fd, uint32_t mask, void *data)
 		} else {
 			reply = "ERR locked\n";
 		}
+	} else if (!strncmp(buf, "SECURERECT ", 11)) {
+		/* The consent prompt's windows (at most 8), in its own screen's
+		 * coordinates: the dimmed picture of the desktop goes round them
+		 * (secure_backdrop.c). The prompt's account only, and only while the
+		 * prompt is up. */
+		struct wlr_box holes[8];
+		int n = 0, used = 0, x, y, w, h;
+		const char *p = buf + 11;
+		bool bad = false;
+		struct cg_view *view, *prompt = NULL;
+		while (*p && n < 8) {
+			if (sscanf(p, "%d %d %d %d%n", &x, &y, &w, &h, &used) != 4 || w <= 0 || h <= 0) {
+				bad = true;
+				break;
+			}
+			holes[n++] = (struct wlr_box){x, y, w, h};
+			p += used;
+			while (*p == ' ') {
+				p++;
+			}
+		}
+		if (!(uid_may_unlock(lock, uid) && !elevated)) {
+			AUDIT("refused SECURERECT from uid %d", (int) uid);
+			reply = "ERR not permitted\n";
+		} else if (!lock->locked || !lock->secure) {
+			reply = "ERR not secure\n";
+		} else if (bad || !n || *p) {
+			reply = "ERR bad rectangle\n";
+		} else {
+			/* the prompt's screen: the privileged view it is on; its pixels in
+			 * layout units (a scaled output: the X server's buffer is larger) */
+			double f = 1.0;
+			wl_list_for_each (view, &lock->server->views, link) {
+				if (lock_view_is_privileged(lock, view) && view->wlr_surface) {
+					prompt = view;
+					break;
+				}
+			}
+			if (prompt && prompt->wlr_surface->current.buffer_width > 0 && prompt->wlr_surface->current.width > 0) {
+				f = (double) prompt->wlr_surface->current.width / prompt->wlr_surface->current.buffer_width;
+			}
+			for (int i = 0; i < n; i++) {
+				holes[i] = (struct wlr_box){(int) (holes[i].x * f) + (prompt ? prompt->lx : 0),
+							    (int) (holes[i].y * f) + (prompt ? prompt->ly : 0),
+							    (int) (holes[i].width * f + 0.999), (int) (holes[i].height * f + 0.999)};
+			}
+			reply = secure_backdrop_show(lock->server, holes, n) ? "OK\n" : "ERR no picture\n";
+		}
 	} else if (!strncmp(buf, "SAS ", 4)) {
 		if (!(uid_may_unlock(lock, uid) && !elevated)) {
 			AUDIT("refused SAS from uid %d", (int) uid);
@@ -1257,6 +1306,7 @@ lock_engage(struct cg_lock *lock)
 		 * service now puts its screen up alongside. */
 		lock->secure = false;
 		AUDIT("locked (during a secure prompt)");
+		secure_backdrop_clear(lock->server);
 		hide_unprivileged(lock);
 		notify_watchers(lock, "locked\n");
 		return;
@@ -1274,6 +1324,8 @@ lock_secure_engage(struct cg_lock *lock)
 	if (lock->locked) {
 		return false; /* no consent prompt over a locked machine */
 	}
+	/* the desktop's picture, before anything of the prompt is up (GitHub #37) */
+	secure_backdrop_snapshot(lock->server);
 	lock->secure = true;
 	AUDIT("secure prompt engaged");
 	isolate(lock, "secure\n");
@@ -1289,6 +1341,7 @@ unisolate(struct cg_lock *lock, const char *event)
 	lock->locked = false;
 	lock->secure = false;
 	lock->sas = false;
+	secure_backdrop_clear(lock->server);
 	set_dimmed(lock->server, false);
 	notify_watchers(lock, event);
 
