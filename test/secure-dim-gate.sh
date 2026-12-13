@@ -33,6 +33,7 @@ sleep 4
 ctl() { python3 -c "
 import socket; s=socket.socket(socket.AF_UNIX); s.connect('$T/ctl.sock'); s.sendall(b'$1\n'); print(s.recv(64).decode().strip())"; }
 shot() { sleep 1; WAYLAND_DISPLAY="$T/priv.sock" grim "$T/$1.png" >/dev/null 2>&1; }
+near() { python3 -c "import sys; a=[int(v) for v in sys.argv[1].split(',')]; b=[int(v) for v in sys.argv[2].split(',')]; sys.exit(0 if len(a)==3 and len(b)==3 and max(abs(x-y) for x,y in zip(a,b))<=3 else 1)" "$1" "$2" 2>/dev/null; }
 px() { convert "$T/$1.png" -format "%[fx:int(255*p{$2,$3}.r)],%[fx:int(255*p{$2,$3}.g)],%[fx:int(255*p{$2,$3}.b)]" info: 2>/dev/null; }
 
 shot open
@@ -52,19 +53,31 @@ r=$(px secure $CX $CY | cut -d, -f1)
 [ "$(ctl SECURE)" = "OK secure" ] || fail "SECURE refused (2)"
 kill "$(cat "$T/xterm")" 2>/dev/null; sleep 1.5
 shot gone
-[ "$(px gone $CX $CY)" != "255,0,0" ] && [ "$(px gone $CX $CY | cut -d, -f1)" -lt 40 ] \
-    && pass "the session's window closed under the prompt: gone from the live desktop ($(px gone $CX $CY))" || fail "after closing: $(px gone $CX $CY)"
+# the prompt's own screen (its X server's, black) comes a moment before the prompt is drawn on it:
+# the picture shows whole at once, not only once the prompt says where its windows are
+r=$(px gone $CX $CY | cut -d, -f1)
+[ "$(px gone $CX $CY | cut -d, -f2-)" = "0,0" ] && [ "$r" -gt 40 ] && [ "$r" -lt 150 ] \
+    && pass "as the prompt engages, the picture shows whole at once, before the prompt says anything -- the window closed meanwhile still in it ($(px gone $CX $CY))" \
+    || fail "before SECURERECT: $(px gone $CX $CY) (want the picture, dimmed)"
+live=$(px secure 5 5); live30=$(px secure 30 30)   # the live desktop, dimmed, where no window is
 [ "$(ctl 'SECURERECT 0 0 60 60 bad')" = "ERR bad rectangle" ] && pass "(a malformed SECURERECT refused)" || fail "malformed SECURERECT"
 [ "$(ctl 'SECURERECT 0 0 60 60')" = "OK" ] && shot picture || fail "SECURERECT refused"
 r=$(px picture $CX $CY | cut -d, -f1)
 [ "$(px picture $CX $CY | cut -d, -f2-)" = "0,0" ] && [ "$r" -gt 40 ] && [ "$r" -lt 150 ] \
     && pass "round the prompt: the desktop as it was when the prompt came, dimmed -- the closed window still in it ($(px picture $CX $CY))" \
     || fail "round the prompt: $(px picture $CX $CY) (want the window, dimmed)"
-[ "$(px picture 30 30)" = "$(px gone 30 30)" ] && pass "inside the prompt's rectangle: the prompt's own screen ($(px picture 30 30))" \
-    || fail "inside the prompt's rectangle: $(px picture 30 30), want $(px gone 30 30)"
+near "$(px picture 30 30)" "$live30" && pass "inside the prompt's rectangle: the prompt's own screen ($(px picture 30 30))" \
+    || fail "inside the prompt's rectangle: $(px picture 30 30), want $live30"
 [ "$(ctl RELEASE)" = "OK unlocked" ] && shot after || fail "RELEASE refused (2)"
 [ "$(px after $CX $CY)" = "$back" ] && pass "RELEASE: the picture goes with the prompt (the live desktop: $(px after $CX $CY))" \
     || fail "after RELEASE: $(px after $CX $CY), want $back"
+# a prompt that never says where its windows are (an older one) is not hidden for good: the
+# picture stands at most 12 seconds, then the prompt's own screen shows as before
+[ "$(ctl SECURE)" = "OK secure" ] || fail "SECURE refused (3)"
+sleep 14; shot waited
+near "$(px waited $CX $CY)" "$live" && pass "no SECURERECT in 12 s: the picture goes, the screen as before ($(px waited $CX $CY))" \
+    || fail "after 12 s without SECURERECT: $(px waited $CX $CY), want $live"
+ctl RELEASE >/dev/null
 [ "$(ctl LOCK)" = "OK locked" ] && shot locked || fail "LOCK refused"
 [ "$(px locked $CX $CY)" = "$back" ] && pass "a lock still hides the window: the backdrop, undimmed" || fail "locked: $(px locked $CX $CY) (backdrop $back)"
 [ "$(ctl SECURE)" = "ERR locked" ] && pass "(no secure prompt over a lock)" || fail "SECURE over a lock"

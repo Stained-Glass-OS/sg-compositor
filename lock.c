@@ -1324,11 +1324,12 @@ lock_secure_engage(struct cg_lock *lock)
 	if (lock->locked) {
 		return false; /* no consent prompt over a locked machine */
 	}
-	/* the desktop's picture, before anything of the prompt is up (GitHub #37) */
-	secure_backdrop_snapshot(lock->server);
 	lock->secure = true;
 	AUDIT("secure prompt engaged");
 	isolate(lock, "secure\n");
+	/* the desktop's picture (GitHub #37), taken before anything of the prompt is up and shown
+	 * whole at once; the prompt's windows are cut out when it says where they are */
+	secure_backdrop_engage(lock->server);
 	return true;
 }
 

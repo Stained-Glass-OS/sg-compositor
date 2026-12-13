@@ -1,3 +1,23 @@
+sg-compositor (0.2.0+sg97) unstable; urgency=medium
+
+  * The consent prompt's black moment is gone (GitHub #37, ledger i1465):
+    the prompt's own X server shows its black screen before the prompt is
+    drawn on it -- 0.8 to 2.6 seconds measured in the QA VM on sg96, the
+    picture appearing only with the prompt. The dimmed picture now shows
+    whole as the secure prompt engages, the prompt's windows cut out when
+    it says where they are (SECURERECT); one that never says (an older
+    prompt) gets its own screen back after 12 seconds, never hidden for
+    good. Also: rendering the picture took the scene's pending damage with
+    it, so on a real display nothing changed on screen until the prompt
+    came; every output is now drawn again after the picture is taken, shown
+    or cleared. test/secure-dim-gate.sh: the picture before SECURERECT, and
+    the 12-second fallback (sg96 and mutant SG_MUTANT_BACKDROP_LATE fail; QA
+    VM). QA VM, screen sampled every ~30 ms from the click: desktop, then
+    the prompt over the dimmed picture -- no black frame. Only the look:
+    who answers, the input, the timeout and captures are unchanged.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Sat, 12 Dec 2026 19:56:35 -0800
+
 sg-compositor (0.2.0+sg96) unstable; urgency=medium
 
   * The consent prompt sits over a dimmed picture of the desktop, as on

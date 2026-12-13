@@ -24,6 +24,7 @@
 
 #include <stdlib.h>
 #include <pixman.h>
+#include <wayland-server-core.h>
 #include <wlr/render/swapchain.h>
 #include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_output.h>
@@ -46,11 +47,63 @@ static struct snapshot {
 } snapshots[MAX_SNAPSHOTS];
 static int n_snapshots;
 static struct wlr_scene_tree *backdrop;
+static struct wl_event_source *wait_timer;
+
+static void redraw_all(struct cg_server *server);
+
+/* How long the whole picture may stand before the prompt says where its windows are: the prompt
+ * (Wine starting on its own X server) usually takes one to three seconds; one that never says
+ * (an older prompt) is shown as before once this has passed, never hidden for good. */
+#define WAIT_FOR_PROMPT_MS 12000
+
+static int
+prompt_wait_expired(void *data)
+{
+	wlr_log(WLR_INFO, "secure backdrop: no SECURERECT in %d ms: the prompt's own screen", WAIT_FOR_PROMPT_MS);
+	if (backdrop) {
+		wlr_scene_node_destroy(&backdrop->node);
+		backdrop = NULL;
+	}
+	redraw_all(data);
+	return 0;
+}
+
+static void
+stop_wait(void)
+{
+	if (wait_timer) {
+		wl_event_source_remove(wait_timer);
+		wait_timer = NULL;
+	}
+}
+
+/* every output drawn again, whole: the picture's own rendering (wlr_scene_output_build_state into a
+ * swapchain of ours) took the scene's pending damage with it, and the screen stayed as it was until
+ * something else changed -- on a real display the dimming and the picture never showed before the
+ * prompt did */
+static void
+redraw_all(struct cg_server *server)
+{
+	struct cg_output *output;
+	wl_list_for_each (output, &server->outputs, link) {
+		struct wlr_scene_output *so = wlr_scene_get_scene_output(server->scene, output->wlr_output);
+		if (!so) {
+			continue;
+		}
+#ifndef SG_MUTANT_BACKDROP_NO_REDRAW
+		wlr_damage_ring_add_whole(&so->damage_ring);
+		pixman_region32_union_rect(&so->pending_commit_damage, &so->pending_commit_damage, 0, 0,
+					   output->wlr_output->width, output->wlr_output->height);
+#endif
+		wlr_output_schedule_frame(output->wlr_output);
+	}
+}
 
 void
 secure_backdrop_clear(struct cg_server *server)
 {
 	(void) server;
+	stop_wait();
 	if (backdrop) {
 		wlr_scene_node_destroy(&backdrop->node);
 		backdrop = NULL;
@@ -61,6 +114,7 @@ secure_backdrop_clear(struct cg_server *server)
 		}
 	}
 	n_snapshots = 0;
+	redraw_all(server);
 }
 
 static struct wlr_buffer *
@@ -128,6 +182,7 @@ secure_backdrop_snapshot(struct cg_server *server)
 		wlr_scene_node_set_enabled(&server->dim_rect->node, dim);
 	}
 	wlr_log(WLR_INFO, "secure backdrop: %d output pictures taken", n_snapshots);
+	redraw_all(server);
 }
 
 /* a piece of one output's picture, dimmed, at PIECE (layout coordinates) */
@@ -169,6 +224,7 @@ secure_backdrop_show(struct cg_server *server, const struct wlr_box *holes, int 
 	if (!n_snapshots) {
 		return false;
 	}
+	stop_wait();
 	if (backdrop) {
 		wlr_scene_node_destroy(&backdrop->node);
 	}
@@ -198,5 +254,25 @@ secure_backdrop_show(struct cg_server *server, const struct wlr_box *holes, int 
 		}
 		pixman_region32_fini(&region);
 	}
+	redraw_all(server);
 	return true;
+}
+
+/* The secure prompt engages: the picture, dimmed and whole, at once -- the prompt's X server shows
+ * its black screen a moment before the prompt is drawn on it (one to three seconds: the screen went
+ * black, GitHub #37) -- until the prompt says where its windows are, or WAIT_FOR_PROMPT_MS. */
+void
+secure_backdrop_engage(struct cg_server *server)
+{
+	secure_backdrop_snapshot(server);
+#ifndef SG_MUTANT_BACKDROP_LATE
+	if (secure_backdrop_show(server, NULL, 0)) {
+		wait_timer = wl_event_loop_add_timer(wl_display_get_event_loop(server->wl_display), prompt_wait_expired, server);
+		if (wait_timer) {
+			wl_event_source_timer_update(wait_timer, WAIT_FOR_PROMPT_MS);
+		}
+	}
+#else
+	(void) prompt_wait_expired;
+#endif
 }
