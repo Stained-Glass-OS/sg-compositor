@@ -1,3 +1,17 @@
+sg-compositor (0.2.0+sg98) unstable; urgency=medium
+
+  * Each set of monitors gets back the layout it had this session the moment it is connected
+    again -- a monitor that slept, was unplugged or dropped its DisplayPort link returns to its
+    place beside the others, while locked too, as Windows applies a topology's layout itself
+    (GitHub #49). wlroots put a returning monitor beside the others, the session's request to
+    put the kept layout back was refused while locked, and after the unlock the main display
+    stayed lost. A set not seen yet this session starts at the top-left corner; never every
+    monitor off (mode_memory.c sg_layout_*, output.c layout_follow). make test-modememory has
+    the layout memory; sg-image's hotplug-test the whole of it (mutant env
+    SG_MUTANT_LAYOUT_NOT_RESTORED).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Tue, 15 Dec 2026 21:57:59 -0800
+
 sg-compositor (0.2.0+sg97) unstable; urgency=medium
 
   * The consent prompt's black moment is gone (GitHub #37, ledger i1465):

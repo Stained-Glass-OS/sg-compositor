@@ -28,4 +28,23 @@ void sg_mode_forget_all(void);
  * winning; -1 when none does */
 int sg_mode_pick(const struct sg_mode *modes, int count, struct sg_mode want);
 
+/* sg-compositor: where each monitor of a set of them was, as the person (or
+ * Settings) last had that set this session -- Windows keeps a layout per set
+ * of displays (its "topology") and puts it back the moment that set is
+ * connected again, whatever is on the screen. A monitor that went away and
+ * came back (DisplayPort drops on sleep, GitHub #49) was placed beside the
+ * others by wlroots; the session put the kept layout back by asking the
+ * compositor, which refuses everyone but the lock screen while locked, and
+ * nothing asked again. SET is the sorted keys of the connected monitors. */
+#define SG_LAYOUT_OUTPUTS 8
+struct sg_layout {
+	int count;
+	char key[SG_LAYOUT_OUTPUTS][256];
+	int x[SG_LAYOUT_OUTPUTS], y[SG_LAYOUT_OUTPUTS];
+	bool enabled[SG_LAYOUT_OUTPUTS];
+};
+
+void sg_layout_remember(const char *set, const struct sg_layout *layout);
+bool sg_layout_recall(const char *set, struct sg_layout *layout);
+
 #endif

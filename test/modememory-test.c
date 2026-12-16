@@ -55,6 +55,29 @@ main(void)
 	}
 	CHECK(sg_mode_recall("output:X-39", &m), "the newest are kept when many monitors came and went");
 
+	/* each set of monitors' layout (GitHub #49): kept per set, a later one replaces it, another
+	 * set keeps nothing of it (mutant SG_MUTANT_LAYOUT_NO_RECALL) */
+	struct sg_layout lay = {0}, got;
+	lay.count = 2;
+	snprintf(lay.key[0], sizeof(lay.key[0]), "%s", k3);
+	snprintf(lay.key[1], sizeof(lay.key[1]), "%s", k4);
+	lay.x[0] = 0, lay.y[0] = 360, lay.enabled[0] = true;
+	lay.x[1] = 1920, lay.y[1] = 0, lay.enabled[1] = true;
+	CHECK(!sg_layout_recall("A|B", &got), "no layout kept for a set never seen");
+	sg_layout_remember("A|B", &lay);
+	CHECK(sg_layout_recall("A|B", &got) && got.count == 2 && got.y[0] == 360 && got.x[1] == 1920,
+	      "the set's layout is kept: the left monitor 360 down, the main one at 1920,0");
+	CHECK(!sg_layout_recall("A", &got), "one monitor of the set alone is another set");
+	lay.y[0] = 0;
+	sg_layout_remember("A|B", &lay);
+	CHECK(sg_layout_recall("A|B", &got) && got.y[0] == 0, "a later layout of the set replaces it");
+	for (int j = 0; j < 40; j++) {
+		char k[64];
+		snprintf(k, sizeof(k), "S%d", j);
+		sg_layout_remember(k, &lay);
+	}
+	CHECK(sg_layout_recall("S39", &got), "the newest sets are kept when many came and went");
+
 	printf("%s\n", fails ? "[modememory] GATE FAIL" : "[modememory] GATE PASS");
 	return fails ? 1 : 0;
 }

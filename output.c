@@ -227,11 +227,194 @@ handle_output_request_state(struct wl_listener *listener, void *data)
 	}
 }
 
+/* sg-compositor: each set of monitors as it was kept this session
+ * (mode_memory.h sg_layout_*). The connected monitors' keys, sorted: the
+ * set; outs[] gets the outputs in the same order. */
+static int
+layout_set_of(struct cg_server *server, char *set, size_t size, struct cg_output **outs, char keys[][256])
+{
+	struct cg_output *output;
+	int n = 0;
+
+	wl_list_for_each (output, &server->outputs, link) {
+		struct wlr_output *o = output->wlr_output;
+		if (n == SG_LAYOUT_OUTPUTS) {
+			break;
+		}
+		outs[n] = output;
+		sg_mode_key(keys[n], 256, o->make, o->model, o->serial, o->name);
+		n++;
+	}
+	/* sorted, so the set is the same whatever order they came in */
+	for (int i = 1; i < n; i++) {
+		for (int j = i; j > 0 && strcmp(keys[j - 1], keys[j]) > 0; j--) {
+			char t[256];
+			struct cg_output *to = outs[j];
+			memcpy(t, keys[j], 256);
+			memcpy(keys[j], keys[j - 1], 256);
+			memcpy(keys[j - 1], t, 256);
+			outs[j] = outs[j - 1];
+			outs[j - 1] = to;
+		}
+	}
+	set[0] = 0;
+	for (int i = 0; i < n; i++) {
+		size_t len = strlen(set);
+		snprintf(set + len, size - len, "%s%s", i ? "|" : "", keys[i]);
+	}
+	return n;
+}
+
+static void
+layout_remember_now(struct cg_server *server)
+{
+	struct cg_output *outs[SG_LAYOUT_OUTPUTS];
+	char keys[SG_LAYOUT_OUTPUTS][256], set[SG_LAYOUT_OUTPUTS * 257];
+	struct sg_layout layout = {0};
+	int n = layout_set_of(server, set, sizeof(set), outs, keys);
+
+	if (!n) {
+		return;
+	}
+	for (int i = 0; i < n; i++) {
+		struct wlr_output_layout_output *lo = wlr_output_layout_get(server->output_layout, outs[i]->wlr_output);
+		memcpy(layout.key[i], keys[i], 256);
+		layout.enabled[i] = lo != NULL;
+		layout.x[i] = lo ? lo->x : 0;
+		layout.y[i] = lo ? lo->y : 0;
+	}
+	layout.count = n;
+	sg_layout_remember(set, &layout);
+}
+
+/* The set of monitors changed (one plugged in, unplugged, or back from a
+ * DisplayPort drop): the layout kept for this set, at once -- locked or not,
+ * as Windows applies a topology's layout itself. A set not seen yet this
+ * session starts at the top-left corner, as Windows' displays start at the
+ * main one: an output unplugged from the left of the others left them away
+ * from 0,0, and the X screen had an empty strip (GitHub #17, #49). And never
+ * every monitor off. */
+static void
+layout_restore(struct cg_server *server)
+{
+	struct cg_output *outs[SG_LAYOUT_OUTPUTS];
+	char keys[SG_LAYOUT_OUTPUTS][256], set[SG_LAYOUT_OUTPUTS * 257];
+	struct sg_layout kept;
+	int n = layout_set_of(server, set, sizeof(set), outs, keys), on = 0;
+
+	if (!n) {
+		return;
+	}
+	if (sg_layout_recall(set, &kept) && kept.count == n) {
+		int any = 0;
+		for (int i = 0; i < n; i++) {
+			any |= kept.enabled[i];
+		}
+		for (int i = 0; i < n && any; i++) {
+			struct cg_output *output = outs[i];
+			if (!kept.enabled[i]) {
+				if (wlr_output_layout_get(server->output_layout, output->wlr_output)) {
+					wlr_log(WLR_INFO, "Output %s: off, as kept for this set of monitors",
+						output->wlr_output->name);
+					output_disable(output);
+				}
+				continue;
+			}
+			struct wlr_output_layout_output *lo =
+				wlr_output_layout_get(server->output_layout, output->wlr_output);
+			if (!lo) {
+				output_enable(output);
+				lo = wlr_output_layout_get(server->output_layout, output->wlr_output);
+			}
+			if (lo && (lo->x != kept.x[i] || lo->y != kept.y[i])) {
+				wlr_log(WLR_INFO, "Output %s: back at %d,%d, as kept for this set of monitors",
+					output->wlr_output->name, kept.x[i], kept.y[i]);
+				output_layout_add(output, kept.x[i], kept.y[i]);
+			}
+		}
+		if (any) {
+			return;
+		}
+	}
+	/* a set not kept: every monitor that is on, from the top-left corner */
+	int mx = 0, my = 0;
+	for (int i = 0; i < n; i++) {
+		struct wlr_output_layout_output *lo = wlr_output_layout_get(server->output_layout, outs[i]->wlr_output);
+		if (!lo) {
+			continue;
+		}
+		mx = on ? (lo->x < mx ? lo->x : mx) : lo->x;
+		my = on ? (lo->y < my ? lo->y : my) : lo->y;
+		on++;
+	}
+	if (!on) {
+		/* none on: the first, as Windows never leaves every display off */
+		output_enable(outs[0]);
+		return;
+	}
+	if ((mx || my) && !getenv("SG_MUTANT_LAYOUT_ORIGIN_KEPT")) {
+		for (int i = 0; i < n; i++) {
+			struct wlr_output_layout_output *lo =
+				wlr_output_layout_get(server->output_layout, outs[i]->wlr_output);
+			if (lo) {
+				output_layout_add(outs[i], lo->x - mx, lo->y - my);
+			}
+		}
+		wlr_log(WLR_INFO, "Outputs moved by %d,%d to start at the top-left corner", -mx, -my);
+	}
+}
+
+static char layout_last_set[SG_LAYOUT_OUTPUTS * 257];
+static struct wl_event_source *layout_idle;
+static bool layout_restoring;
+
+static void
+layout_restore_idle(void *data)
+{
+	struct cg_server *server = data;
+
+	layout_idle = NULL;
+	layout_restoring = true;
+	layout_restore(server);
+	layout_restoring = false;
+	layout_remember_now(server);
+	view_position_all(server);
+	update_output_manager_config(server);
+}
+
+/* Each change of the layout: a new set of monitors gets its kept layout (once
+ * the change is over: not from inside wlroots' own signal), and the layout of
+ * a set that stays the same is kept -- however it was made (Settings, another
+ * tool, the session putting its saved one back at sign-in). */
+static void
+layout_follow(struct cg_server *server)
+{
+	struct cg_output *outs[SG_LAYOUT_OUTPUTS];
+	char keys[SG_LAYOUT_OUTPUTS][256], set[SG_LAYOUT_OUTPUTS * 257];
+
+	if (layout_restoring) {
+		return;
+	}
+	layout_set_of(server, set, sizeof(set), outs, keys);
+	if (strcmp(set, layout_last_set)) {
+		snprintf(layout_last_set, sizeof(layout_last_set), "%s", set);
+		if (!layout_idle && !getenv("SG_MUTANT_LAYOUT_NOT_RESTORED")) {
+			layout_idle = wl_event_loop_add_idle(wl_display_get_event_loop(server->wl_display),
+							     layout_restore_idle, server);
+		}
+		return;
+	}
+	if (!layout_idle) {
+		layout_remember_now(server);
+	}
+}
+
 void
 handle_output_layout_change(struct wl_listener *listener, void *data)
 {
 	struct cg_server *server = wl_container_of(listener, server, output_layout_change);
 
+	layout_follow(server);
 	view_position_all(server);
 	update_output_manager_config(server);
 	/* sg-compositor: the pen and touch screen on the built-in screen,

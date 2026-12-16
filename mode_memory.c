@@ -89,3 +89,46 @@ sg_mode_pick(const struct sg_mode *modes, int count, struct sg_mode want)
 	}
 	return best;
 }
+
+/* each set of monitors' layout (mode_memory.h) */
+#define SG_LAYOUT_SETS 16
+
+static struct {
+	char set[SG_LAYOUT_OUTPUTS * 257];
+	struct sg_layout layout;
+} layouts[SG_LAYOUT_SETS];
+static int layouts_used;
+
+void
+sg_layout_remember(const char *set, const struct sg_layout *layout)
+{
+	int i;
+	for (i = 0; i < layouts_used; i++) {
+		if (!strcmp(layouts[i].set, set)) {
+			layouts[i].layout = *layout;
+			return;
+		}
+	}
+	if (layouts_used == SG_LAYOUT_SETS) {
+		memmove(&layouts[0], &layouts[1], sizeof(layouts[0]) * (SG_LAYOUT_SETS - 1));
+		layouts_used--;
+	}
+	snprintf(layouts[layouts_used].set, sizeof(layouts[layouts_used].set), "%s", set);
+	layouts[layouts_used].layout = *layout;
+	layouts_used++;
+}
+
+bool
+sg_layout_recall(const char *set, struct sg_layout *layout)
+{
+	if (getenv("SG_MUTANT_LAYOUT_NO_RECALL")) {
+		return false;
+	}
+	for (int i = 0; i < layouts_used; i++) {
+		if (!strcmp(layouts[i].set, set)) {
+			*layout = layouts[i].layout;
+			return true;
+		}
+	}
+	return false;
+}
