@@ -22,7 +22,7 @@ jobs:
       image: ghcr.io/stained-glass-os/debian:trixie
       options: --user root
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install build dependencies
         run: |
@@ -36,7 +36,7 @@ jobs:
       - name: Collect package
         run: mkdir -p dist && cp ../sg-compositor_*.deb dist/
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: sg-compositor-deb
           path: dist/*.deb

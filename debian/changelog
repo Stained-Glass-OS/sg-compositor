@@ -1,3 +1,10 @@
+sg-compositor (0.2.0+sg99) unstable; urgency=medium
+
+  * CI: GitHub Actions on their Node.js 24 versions (checkout v5, cache v5, upload-artifact v6);
+    GitHub warned on every run that the Node 20 ones are deprecated.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Wed, 16 Dec 2026 09:00:32 -0800
+
 sg-compositor (0.2.0+sg98) unstable; urgency=medium
 
   * Each set of monitors gets back the layout it had this session the moment it is connected
