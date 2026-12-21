@@ -1,3 +1,20 @@
+sg-compositor (0.2.0+sg100) unstable; urgency=medium
+
+  * While the consent prompt is up every display shows the dimmed picture, as Windows' secure
+    desktop does (ledger i1671): a display with none of the prompt on it kept the frame it had
+    before the prompt, undimmed, the clock standing still, until the prompt was answered. Its
+    picture was one translucent buffer over a black rectangle; wlroots 0.18 leaves a black
+    opaque rectangle out of the frame and scans a buffer that covers a whole output out
+    directly, its opacity ignored. The dimming is now a translucent black rectangle over the
+    picture (secure_backdrop.c add_piece): two things to draw, never one buffer to scan out.
+    The prompt's display, cut round the prompt's windows, was never scanned out. Gate:
+    sg-image's test/consent-dim-heads-test.sh (QEMU, two heads 1920x1080 + 1280x1024, read
+    with QMP screendump -- a program's screen capture stops direct scan-out while it captures,
+    so the headless gates could not see it): sg99 and the mutant SG_MUTANT_BACKDROP_SCANOUT
+    fail on the display without the prompt; secure-dim-gate and backdrop-gate pass.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Mon, 21 Dec 2026 03:57:54 -0800
+
 sg-compositor (0.2.0+sg99) unstable; urgency=medium
 
   * CI: GitHub Actions on their Node.js 24 versions (checkout v5, cache v5, upload-artifact v6);

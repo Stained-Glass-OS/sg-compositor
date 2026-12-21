@@ -185,11 +185,18 @@ secure_backdrop_snapshot(struct cg_server *server)
 	redraw_all(server);
 }
 
-/* a piece of one output's picture, dimmed, at PIECE (layout coordinates) */
+/* a piece of one output's picture, dimmed, at PIECE (layout coordinates).
+ *
+ * The dimming is a translucent black rectangle over the picture, not the picture drawn translucent
+ * over black (i1671): wlroots 0.18 leaves a black opaque rectangle out of the frame and scans a
+ * buffer that covers a whole output out directly, its opacity ignored -- an output with none of the
+ * prompt's windows, whose one piece is all of it, showed its picture undimmed and never changed for
+ * as long as the prompt was up (the clock stood still). Picture and dimming are two things to draw:
+ * never one buffer to scan out. */
 static void
 add_piece(struct snapshot *s, const struct wlr_box *piece)
 {
-	struct wlr_scene_rect *black;
+	struct wlr_scene_rect *black, *dim;
 	struct wlr_scene_buffer *picture;
 
 	if (wlr_box_empty(piece)) {
@@ -211,10 +218,21 @@ add_piece(struct snapshot *s, const struct wlr_box *piece)
 							 .height = piece->height * s->scale,
 						 });
 	wlr_scene_buffer_set_dest_size(picture, piece->width, piece->height);
-	wlr_scene_buffer_set_opacity(picture, BACKDROP_LIGHT);
 	wlr_scene_node_set_position(&picture->node, piece->x, piece->y);
+#ifndef SG_MUTANT_BACKDROP_SCANOUT
+	/* premultiplied: black at 1 - BACKDROP_LIGHT leaves BACKDROP_LIGHT of the picture's light */
+	dim = wlr_scene_rect_create(backdrop, piece->width, piece->height, (float[4]) {0, 0, 0, 1.0f - BACKDROP_LIGHT});
+	if (dim) {
+		wlr_scene_node_set_position(&dim->node, piece->x, piece->y);
+	}
+#else
+	/* the old way: the picture itself translucent over black, scanned out whole */
+	(void) dim;
+	wlr_scene_buffer_set_opacity(picture, BACKDROP_LIGHT);
+#endif
 #else
 	(void) picture;
+	(void) dim;
 #endif
 }
 
