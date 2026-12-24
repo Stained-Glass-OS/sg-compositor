@@ -18,7 +18,8 @@
  *
  * LOG gets a line per real commit: the time (ms, monotonic), taken, refused
  * or lost, whether the output is on, whether a mode may be set, and the
- * colour in the middle of the picture given to the display.
+ * colours in the middle of the picture given to the display and near its top
+ * left corner.
  *
  * Copyright (C) 2026 Stained Glass OS contributors
  * SPDX-License-Identifier: MIT
@@ -105,11 +106,12 @@ drmModeAtomicAddProperty(drmModeAtomicReqPtr req, uint32_t object, uint32_t prop
 		req, object, prop, value);
 }
 
-/* the middle of the picture (not the pointer's), a dumb buffer: WLR_RENDERER=pixman */
+/* the middle of the picture (not the pointer's) and a tenth in from its top left; a dumb buffer: WLR_RENDERER=pixman */
 static void
-colour(int fd, char *out, size_t size)
+colours(int fd, char *out, char *corner, size_t size)
 {
 	snprintf(out, size, "-");
+	snprintf(corner, size, "-");
 	for (int i = 0; i < n_fb_ids; i++) {
 		drmModeFB2 *f = drmModeGetFB2(fd, fb_ids[i]);
 		if (!f) {
@@ -124,6 +126,8 @@ colour(int fd, char *out, size_t size)
 					uint32_t px;
 					memcpy(&px, p + (size_t) f->pitches[0] * (f->height / 2) + 4 * (f->width / 2), 4);
 					snprintf(out, size, "%06x", px & 0xffffff);
+					memcpy(&px, p + (size_t) f->pitches[0] * (f->height / 10) + 4 * (f->width / 10), 4);
+					snprintf(corner, size, "%06x", px & 0xffffff);
 					munmap(p, len);
 				}
 			}
@@ -143,7 +147,7 @@ drmModeAtomicCommit(int fd, drmModeAtomicReqPtr req, uint32_t flags, void *user_
 	int (*commit)(int, drmModeAtomicReqPtr, uint32_t, void *) = real("drmModeAtomicCommit");
 	bool test = flags & DRM_MODE_ATOMIC_TEST_ONLY, lose = false;
 	const char *path = getenv("SG_DRMFAULT"), *log = getenv("SG_DRMFAULT_LOG");
-	char now[64] = "", px[16];
+	char now[64] = "", px[16], corner[16];
 	int ret;
 
 	FILE *f = path ? fopen(path, "r") : NULL;
@@ -187,11 +191,11 @@ drmModeAtomicCommit(int fd, drmModeAtomicReqPtr req, uint32_t flags, void *user_
 		int err = errno;
 		struct timespec t;
 		clock_gettime(CLOCK_MONOTONIC, &t);
-		colour(fd, px, sizeof(px));
+		colours(fd, px, corner, sizeof(px));
 		if ((f = fopen(log, "a"))) {
-			fprintf(f, "%lld %s active=%d modeset=%d colour=%s\n",
+			fprintf(f, "%lld %s active=%d modeset=%d colour=%s corner=%s\n",
 				(long long) t.tv_sec * 1000 + t.tv_nsec / 1000000, ret ? "refused" : lose ? "lost" : "taken",
-				active, !!(flags & DRM_MODE_ATOMIC_ALLOW_MODESET), px);
+				active, !!(flags & DRM_MODE_ATOMIC_ALLOW_MODESET), px, corner);
 			fclose(f);
 		}
 		errno = err;

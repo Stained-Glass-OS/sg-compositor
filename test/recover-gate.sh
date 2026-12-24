@@ -17,7 +17,11 @@
 #   5. locked meanwhile (the second time within the time a fault counts as the
 #      same one, when the mode is only set again later): nothing of the desktop is given to the display from
 #      then on, and the session is still locked afterwards
-#   6. for good: a few tries, not many; programs and the control socket keep
+#   6. a consent prompt up (SECURE): through each fault the display is given
+#      only the prompt and the dimmed desktop, and every click on the prompt
+#      reaches it, none the programs below, during the fault and after; the
+#      same for a prompt that comes while the display is dark
+#   7. for good: a few tries, not many; programs and the control socket keep
 #      working; "turn off the screen" ends the tries, and on again shows frames
 #   and through it all the program never sees its display go
 #
@@ -25,8 +29,8 @@
 # SG_MUTANT_RECOVER_SAME_MODE fails 3.
 #
 # It takes the machine's display: a QA VM only, as root, with SG_RECOVER_GATE=vm
-# set to say so. 77 = skipped. SG_TEST_BIN: a directory with drmfault.so and
-# wlapp ready built, for a VM with no compiler.
+# set to say so. 77 = skipped. SG_TEST_BIN: a directory with drmfault.so,
+# wlapp and vptr ready built, for a VM with no compiler.
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 COMP="${SG_COMPOSITOR_BIN:-$HERE/build/sg-compositor}"
@@ -54,8 +58,11 @@ fail() { echo "FAIL  $*"; RC=1; }
 B="${SG_TEST_BIN:-$T}"
 if [ -z "${SG_TEST_BIN:-}" ]; then
     X=/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml
+    V="$HERE/test/wlr-virtual-pointer-unstable-v1.xml"
     cc -O2 -shared -fPIC -o "$B/drmfault.so" "$HERE/test/drmfault.c" $(pkg-config --cflags libdrm) &&
     wayland-scanner client-header "$X" "$B/xdg-shell-client-protocol.h" && wayland-scanner private-code "$X" "$B/xdg-shell.c" &&
+    wayland-scanner client-header "$V" "$B/wlr-virtual-pointer-unstable-v1-client-protocol.h" && wayland-scanner private-code "$V" "$B/vp.c" &&
+    cc -O2 -I"$B" -o "$B/vptr" "$HERE/test/vptr.c" "$B/vp.c" $(pkg-config --cflags --libs wayland-client) &&
     cc -O2 -I"$B" -o "$B/wlapp" "$HERE/test/wlapp-client.c" "$B/xdg-shell.c" $(pkg-config --cflags --libs wayland-client) ||
         { echo "SKIP: cannot build the test programs"; exit 77; }
 fi
@@ -184,7 +191,55 @@ for f in refuse lose; do
     ctl UNLOCK >/dev/null; waitfor frames 10 || fail "unlocked: the desktop does not move"
 done
 
-# 6. for good
+# 6. a consent prompt, as the broker's: the secure screen, the prompt's own screen (red here) over all of
+# it from the privileged socket, and SECURERECT for its window; round that, the dimmed picture of the desktop.
+# "late": the prompt comes while the display is dark, waiting for its mode to be set again.
+ptr() { WAYLAND_DISPLAY="$T/priv.sock" "$B/vptr" "$W" "$H" "$@" >/dev/null 2>&1; }
+pressed() { grep -c '^pressed' "$1"; }
+clicks() { ptr m $((W / 10)) $((H / 10)) s 50 d s 50 u s 50 m $((W / 2)) $((H / 2)) s 50 d s 50 u; }  # beside it, on it
+read -r W H <<EOS
+$(awk '/^configure/ {print $2, $3; exit}' "$T/app")
+EOS
+for f in lose late modeset refuse; do
+    [ $f = late ] || sleep 16
+    OVER='colour=[ac]00000 corner=00[34][0-9a-f]00'; a0=$(pressed "$T/app")
+    if [ $f = late ]; then
+        # no picture of a dark display can be taken: round its window the prompt's own screen
+        OVER='colour=[ac]00000 corner=\([ac]00000\|00[34][0-9a-f]00\)'
+        fault lose; waitfor '[ "$(grep -c "driver is stuck.*set again in [1-9]" "$T/log")" -gt 0 ] && tail -1 "$T/drm" | grep -q "taken active=0"' 60 || fail "prompt (late): the display did not go dark: $(tail -1 "$T/drm")"
+        n=$(wc -l < "$T/drm")
+    fi
+    [ "$(ctl SECURE)" = "OK secure" ] || fail "SECURE: $(ctl STATUS)"
+    WAYLAND_DISPLAY="$T/priv.sock" "$B/wlapp" -f -p -c c00000 -b a00000 >"$T/prompt" 2>&1 & LP=$!
+    waitfor 'grep -q ^beat "$T/prompt"' 50; r=$(ctl "SECURERECT $((W / 4)) $((H / 4)) $((W / 2)) $((H / 2))")
+    if [ $f != late ]; then
+        [ "$r" = OK ] || fail "SECURERECT: $r"
+        waitfor 'tail -1 "$T/drm" | grep -q "$OVER"' 50 || fail "prompt ($f): not over the dimmed desktop: $(tail -1 "$T/drm")"
+        n=$(wc -l < "$T/drm"); fault "$f"
+    fi
+    i=0; p0=$(pressed "$T/prompt")
+    while [ $i -lt 6 ]; do clicks; sleep 0.7; i=$((i+1)); done   # while nothing is shown, and as it comes back
+    p1=$(pressed "$T/prompt"); fault ""
+    waitfor '[ "$(grep -c "showing frames again" "$T/log")" -gt "$R0" ]' 180 || fail "prompt ($f): no frames again"
+    R0=$(grep -c "showing frames again" "$T/log"); sleep 1; clicks; sleep 1
+    p2=$(pressed "$T/prompt")
+    tail -n +$((n+1)) "$T/drm" | grep -v refused | grep 'active=1' > "$T/given"
+    if [ $f = late ]; then   # the prompt's own screen takes a moment: the dimmed desktop until then
+        g=$(grep -c 'colour=00[ac]000\|corner=00[ac]000' "$T/given")
+    else g=$(grep -cv "$OVER" "$T/given"); fi
+    [ "$(wc -l < "$T/given")" -ge 5 ] && [ "$g" -eq 0 ] && pass "prompt ($f): the display was given only it and the dimmed desktop ($(wc -l < "$T/given") frames)" ||
+        fail "prompt ($f): $g of $(wc -l < "$T/given") frames with something else: $(grep -v "$OVER" "$T/given" | head -2)"
+    tail -1 "$T/given" | grep -q "$OVER" || fail "prompt ($f): not on the display at the end: $(tail -1 "$T/given")"
+    [ "$(pressed "$T/app")" -eq "$a0" ] && pass "...no click reached the program below" || fail "...$(($(pressed "$T/app") - a0)) clicks reached the program below"
+    # the picture takes the clicks beside the window; with none, the prompt's own screen does
+    e=1; [ $f = late ] && e=2
+    [ $((p1 - p0)) -eq $((6 * e)) ] && [ $((p2 - p1)) -eq $e ] && pass "...every click on the prompt reached it, during the fault and after" || fail "...$((p1 - p0)) clicks reached the prompt during the fault (not $((6 * e))), $((p2 - p1)) after (not $e)"
+    [ "$(ctl STATUS)" = "OK secure" ] && pass "...and it is still the secure screen" || fail "...STATUS says '$(ctl STATUS)'"
+    kill "$LP" 2>/dev/null; wait "$LP" 2>/dev/null; LP=""
+    [ "$(ctl RELEASE)" = "OK unlocked" ] || fail "RELEASE: $(ctl STATUS)"; waitfor frames 10 || fail "released: the desktop does not move"
+done
+
+# 7. for good
 sleep 16; begin; fault refuse; b=$(beats); sleep 40
 n=$(($(tries) - T0))
 [ $n -ge 5 ] && [ $n -le 7 ] && pass "EINVAL for 40 s: $n tries" || fail "EINVAL for 40 s: $n tries"

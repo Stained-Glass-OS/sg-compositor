@@ -3,12 +3,13 @@
  * xdg_toplevel filled with one colour, as Electron 39+, a GTK 4 or a Qt 6
  * program opens when it decides on Wayland.
  *
- *   wlapp-client [-v VERSION] [-c RRGGBB] [-s WxH] [-m] [-f] [-o OUTPUT] [-a APP_ID] [-t TITLE] [-r] [-b RRGGBB]
+ *   wlapp-client [-v VERSION] [-c RRGGBB] [-s WxH] [-m] [-f] [-o OUTPUT] [-a APP_ID] [-t TITLE] [-r] [-p] [-b RRGGBB]
  *     -v  the xdg_wm_base version to bind (default: the compositor's)
  *     -s  its own size, used when the compositor leaves it the choice
  *     -m  asks to be maximized, -f full screen, before it maps; -o on that output (wl_output's
  *         name, as sdl-freerdp3 /multimon asks for a window on each display)
  *     -r  a button press resizes it from its bottom-right corner, not moves it
+ *     -p  a button press does neither, it is only printed
  *     -b  drawn again 20 times a second, now in this colour, now in -c's; "beat N" once a second
  * A button press over it asks the compositor to move it (its own title bar,
  * as a client-side decorated window's). It prints each configure ("configure
@@ -39,7 +40,7 @@ static struct xdg_toplevel *toplevel;
 static struct wl_buffer *buffer;
 static uint32_t colour = 0xff0000ff;
 static int own_w = 400, own_h = 300, cur_w, cur_h, want_version;
-static bool resize_on_press, closed;
+static bool resize_on_press, print_press, closed;
 static struct wl_output *outputs[8];
 static char *output_names[8];
 static int output_count;
@@ -275,7 +276,9 @@ p_button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t t, uint32_t bu
 {
 	(void) d, (void) p, (void) t, (void) button;
 	if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
-		if (resize_on_press) {
+		if (print_press) {
+			/* only counted */
+		} else if (resize_on_press) {
 			xdg_toplevel_resize(toplevel, seat, serial, XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_RIGHT);
 		} else {
 			xdg_toplevel_move(toplevel, seat, serial);
@@ -345,7 +348,7 @@ main(int argc, char **argv)
 	uint32_t blink_colour = 0;
 	int opt;
 
-	while ((opt = getopt(argc, argv, "v:c:s:mfo:a:t:rb:")) != -1) {
+	while ((opt = getopt(argc, argv, "v:c:s:mfo:a:t:rpb:")) != -1) {
 		switch (opt) {
 		case 'v': want_version = atoi(optarg); break;
 		case 'c': colour = parse_colour(optarg); break;
@@ -356,6 +359,7 @@ main(int argc, char **argv)
 		case 'a': app_id = optarg; break;
 		case 't': title = optarg; break;
 		case 'r': resize_on_press = true; break;
+		case 'p': print_press = true; break;
 		case 'b': blink_colour = parse_colour(optarg); break;
 		default: return 2;
 		}
