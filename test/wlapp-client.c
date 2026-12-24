@@ -3,12 +3,13 @@
  * xdg_toplevel filled with one colour, as Electron 39+, a GTK 4 or a Qt 6
  * program opens when it decides on Wayland.
  *
- *   wlapp-client [-v VERSION] [-c RRGGBB] [-s WxH] [-m] [-f] [-o OUTPUT] [-a APP_ID] [-t TITLE] [-r]
+ *   wlapp-client [-v VERSION] [-c RRGGBB] [-s WxH] [-m] [-f] [-o OUTPUT] [-a APP_ID] [-t TITLE] [-r] [-b RRGGBB]
  *     -v  the xdg_wm_base version to bind (default: the compositor's)
  *     -s  its own size, used when the compositor leaves it the choice
  *     -m  asks to be maximized, -f full screen, before it maps; -o on that output (wl_output's
  *         name, as sdl-freerdp3 /multimon asks for a window on each display)
  *     -r  a button press resizes it from its bottom-right corner, not moves it
+ *     -b  drawn again 20 times a second, now in this colour, now in -c's; "beat N" once a second
  * A button press over it asks the compositor to move it (its own title bar,
  * as a client-side decorated window's). It prints each configure ("configure
  * W H [maximized] [fullscreen]") and "closed" when asked to close (then exits).
@@ -17,6 +18,7 @@
  * SPDX-License-Identifier: MIT
  */
 #define _GNU_SOURCE
+#include <poll.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -89,7 +91,8 @@ global_remove(void *data, struct wl_registry *registry, uint32_t name)
 {
 	(void) data;
 	(void) registry;
-	(void) name;
+	printf("global %u gone\n", name);
+	fflush(stdout);
 }
 
 static const struct wl_registry_listener registry_listener = {global, global_remove};
@@ -103,8 +106,9 @@ ping(void *data, struct xdg_wm_base *base, uint32_t serial)
 
 static const struct xdg_wm_base_listener wm_base_listener = {ping};
 
-static void
-draw(int w, int h)
+/* a buffer of one colour */
+static struct wl_buffer *
+filled(int w, int h, uint32_t with)
 {
 	int stride = w * 4, size = stride * h;
 	int fd = memfd_create("wlapp", 0);
@@ -119,16 +123,23 @@ draw(int w, int h)
 		exit(2);
 	}
 	for (int i = 0; i < w * h; i++) {
-		px[i] = colour;
+		px[i] = with;
 	}
 	munmap(px, size);
 	pool = wl_shm_create_pool(shm, fd, size);
+	struct wl_buffer *b = wl_shm_pool_create_buffer(pool, 0, w, h, stride, WL_SHM_FORMAT_XRGB8888);
+	wl_shm_pool_destroy(pool);
+	close(fd);
+	return b;
+}
+
+static void
+draw(int w, int h)
+{
 	if (buffer) {
 		wl_buffer_destroy(buffer);
 	}
-	buffer = wl_shm_pool_create_buffer(pool, 0, w, h, stride, WL_SHM_FORMAT_XRGB8888);
-	wl_shm_pool_destroy(pool);
-	close(fd);
+	buffer = filled(w, h, colour);
 	wl_surface_attach(surface, buffer, 0, 0);
 	wl_surface_damage(surface, 0, 0, w, h);
 	wl_surface_commit(surface);
@@ -146,6 +157,45 @@ xdg_surface_configure(void *data, struct xdg_surface *xs, uint32_t serial)
 	int w = pending_w > 0 ? pending_w : (cur_w ? cur_w : own_w);
 	int h = pending_h > 0 ? pending_h : (cur_h ? cur_h : own_h);
 	draw(w, h);
+}
+
+/* -b: runs until the window is asked to close */
+static void
+blink(struct wl_display *display, uint32_t other)
+{
+	struct pollfd p = {.fd = wl_display_get_fd(display), .events = POLLIN};
+	/* the same two every time: while the compositor does not read, they must not pile up */
+	struct wl_buffer *pair[2] = {0};
+	int w = 0, h = 0;
+
+	for (int n = 0; !closed; n++) {
+		if (wl_display_dispatch_pending(display) < 0 || wl_display_flush(display) < 0) {
+			return;
+		}
+		usleep(50000);
+		if (poll(&p, 1, 0) > 0 && wl_display_dispatch(display) < 0) {
+			return;
+		}
+		if (cur_w && (w != cur_w || h != cur_h)) {
+			w = cur_w;
+			h = cur_h;
+			for (int i = 0; i < 2; i++) {
+				if (pair[i]) {
+					wl_buffer_destroy(pair[i]);
+				}
+				pair[i] = filled(w, h, i ? other : colour);
+			}
+		}
+		if (w) {
+			wl_surface_attach(surface, pair[n & 1], 0, 0);
+			wl_surface_damage(surface, 0, 0, w, h);
+			wl_surface_commit(surface);
+		}
+		if (n % 20 == 0) {
+			printf("beat %d\n", n / 20);
+			fflush(stdout);
+		}
+	}
 }
 
 static const struct xdg_surface_listener xdg_surface_listener = {xdg_surface_configure};
@@ -292,9 +342,10 @@ main(int argc, char **argv)
 	const char *app_id = "org.example.WlApp", *title = "Wayland test window";
 	bool maximize = false, fullscreen = false;
 	const char *on_output = NULL;
+	uint32_t blink_colour = 0;
 	int opt;
 
-	while ((opt = getopt(argc, argv, "v:c:s:mfo:a:t:r")) != -1) {
+	while ((opt = getopt(argc, argv, "v:c:s:mfo:a:t:rb:")) != -1) {
 		switch (opt) {
 		case 'v': want_version = atoi(optarg); break;
 		case 'c': colour = parse_colour(optarg); break;
@@ -305,6 +356,7 @@ main(int argc, char **argv)
 		case 'a': app_id = optarg; break;
 		case 't': title = optarg; break;
 		case 'r': resize_on_press = true; break;
+		case 'b': blink_colour = parse_colour(optarg); break;
 		default: return 2;
 		}
 	}
@@ -352,6 +404,9 @@ main(int argc, char **argv)
 	wl_surface_commit(surface);
 	printf("version %u\n", wl_proxy_get_version((struct wl_proxy *) wm_base));
 	fflush(stdout);
+	if (blink_colour) {
+		blink(display, blink_colour);
+	}
 	while (!closed && wl_display_dispatch(display) != -1) {
 	}
 	return closed ? 0 : 1;

@@ -4,6 +4,7 @@
 #include <wayland-server-core.h>
 #include <wlr/types/wlr_output.h>
 
+#include "recover.h"
 #include "server.h"
 #include "view.h"
 
@@ -25,6 +26,12 @@ struct cg_output {
 	 * monitor that returned), its mode is set once more (output_relink) */
 	struct wl_event_source *relink_timer;
 
+	/* sg-compositor: when the display driver stops completing frames, the
+	 * mode is set again in full (recover.h) */
+	struct sg_recover recover;
+	struct wl_event_source *recover_timer;
+	bool recover_setting; /* in the middle of it: its off is not anyone's wish */
+
 	/* sg-compositor: Magnifier (magnifier.c): the scene is drawn into these
 	 * and put on the screen scaled */
 	struct wlr_swapchain *mag_swapchain;
@@ -39,6 +46,7 @@ void handle_output_manager_test(struct wl_listener *listener, void *data);
 void handle_output_layout_change(struct wl_listener *listener, void *data);
 void handle_new_output(struct wl_listener *listener, void *data);
 void handle_output_power_set_mode(struct wl_listener *listener, void *data);
+void output_recover_init(struct cg_server *server);
 void output_power_wake(struct cg_server *server);
 void output_set_window_title(struct cg_output *output, const char *title);
 

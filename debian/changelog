@@ -1,3 +1,29 @@
+sg-compositor (0.2.0+sg101) unstable; urgency=medium
+
+  * When a display driver stops completing frames, the display is reset by itself, as Windows does
+    (ledger i1712): the screen goes dark for a moment and comes back, programs, windows and the
+    lock state as they were. On 2026-12-22, after NVIDIA's driver reported "Flip event timeout",
+    every frame was refused (EINVAL) and the picture stood still until someone switched to another
+    virtual terminal and back. Per display (recover.c decides, output.c acts): a frame the driver
+    took but has not completed after 2 s (Windows' TdrDelay) and one more look 0.25 s later, or
+    frames refused for 1 s with none taken, means it is stuck. The output is then turned off and
+    on at the same mode, with a frame drawn from the screen as it is now: a session locked
+    meanwhile shows its lock screen, never the desktop the display froze with. When that does not
+    help it is tried again after 1, 2, 4 ... 60 s, without end; each step is in the log. The
+    output stays in the layout, so no program sees its display go. A refused frame is now also
+    drawn again after 0.1 s, not only when something on the screen next changes.
+  * Not a stuck driver: an idle screen (nothing is timed without a frame under way), a display
+    that is off or unplugged, another virtual terminal shown, time asleep or in which the
+    compositor did not run, slow drawing. Nested and headless outputs are never reset.
+  * A display whose off and on after waking (the relink) ended with it off is turned on again as
+    soon as its driver lets it; it stayed dark until the next wake.
+  * Gates: test-recover (the decisions, in simulated time, mutants SG_MUTANT_RECOVER_COUNT_SLEEP
+    and SG_MUTANT_RECOVER_NO_BACKOFF) and, in a QA VM only, test-recover-drm (a real DRM device
+    with a faulty driver played by test/drmfault.c, which only the gate loads; mutants
+    SG_MUTANT_NO_RECOVER and SG_MUTANT_RECOVER_SAME_MODE).
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Thu, 24 Dec 2026 08:30:59 -0800
+
 sg-compositor (0.2.0+sg100) unstable; urgency=medium
 
   * While the consent prompt is up every display shows the dimmed picture, as Windows' secure

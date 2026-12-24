@@ -18,7 +18,7 @@ install: build
 # The gate is sg-session's own session gate, run with this compositor hosting
 # the session instead of cage. Milestone 1 of ADR 0011 is exactly "that still
 # passes", so the gate is the same one, not a new one.
-test: test-modememory test-socketguard test-session test-lock test-secure test-secure-dim test-xwindows test-privileged test-sas test-power test-elevated test-elevmaxmap test-popup test-backdrop test-xfloat test-decor test-decorlook test-decorsmooth test-capture test-capborder test-wmreq test-jumpclick test-bigwindow test-desktopfront test-selfmove test-deskcomp test-bgpart test-glassframe test-animbg test-embedfocus test-pen test-keymap test-touchcursor test-unmapcfg test-wlapp test-wtsevents test-sessionend test-onedisplay test-inputconf test-inputprefs test-accessx test-xfsmap test-wlfsout test-shelldesk test-dialogpos test-startblank
+test: test-modememory test-recover test-socketguard test-session test-lock test-secure test-secure-dim test-xwindows test-privileged test-sas test-power test-elevated test-elevmaxmap test-popup test-backdrop test-xfloat test-decor test-decorlook test-decorsmooth test-capture test-capborder test-wmreq test-jumpclick test-bigwindow test-desktopfront test-selfmove test-deskcomp test-bgpart test-glassframe test-animbg test-embedfocus test-pen test-keymap test-touchcursor test-unmapcfg test-wlapp test-wtsevents test-sessionend test-onedisplay test-inputconf test-inputprefs test-accessx test-xfsmap test-wlfsout test-shelldesk test-dialogpos test-startblank
 
 test-session: build
 	@[ -d "$(SG_SESSION)" ] || { echo "sg-session checkout not found at $(SG_SESSION)"; exit 2; }
@@ -169,6 +169,21 @@ test-capborder: build
 .PHONY: test-modememory
 test-modememory:
 	@mkdir -p $(BUILD) && cc -Wall -Werror -o $(BUILD)/modememory-test test/modememory-test.c mode_memory.c && $(BUILD)/modememory-test
+
+# A display driver that stops completing frames: when it counts as stuck, and
+# when not (recover.c), in simulated time; the mutants must fail it.
+.PHONY: test-recover
+test-recover:
+	@mkdir -p $(BUILD) && cc -Wall -Wextra -Werror -o $(BUILD)/recover-test test/recover-test.c recover.c && $(BUILD)/recover-test
+	@for m in SG_MUTANT_RECOVER_COUNT_SLEEP SG_MUTANT_RECOVER_NO_BACKOFF; do \
+	    cc -D$$m -o $(BUILD)/recover-mutant test/recover-test.c recover.c || exit 1; \
+	    if $(BUILD)/recover-mutant >/dev/null; then echo "recover: mutant $$m was not caught"; exit 1; fi; done
+
+# The same on a real DRM device with a faulty driver (test/drmfault.c). It takes
+# the machine's display: a QA VM only, as root, with SG_RECOVER_GATE=vm.
+.PHONY: test-recover-drm
+test-recover-drm: build
+	@SG_COMPOSITOR_BIN=$(CURDIR)/$(BUILD)/sg-compositor sh test/recover-gate.sh; rc=$$?; [ $$rc -eq 77 ] && exit 0 || exit $$rc
 
 .PHONY: test-decor
 test-decor: build

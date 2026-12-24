@@ -576,6 +576,7 @@ main(int argc, char *argv[])
 	 * first output and ignore subsequent outputs. */
 	server.new_output.notify = handle_new_output;
 	wl_signal_add(&server.backend->events.new_output, &server.new_output);
+	output_recover_init(&server);
 
 	server.seat = seat_create(&server, server.backend);
 	if (!server.seat) {

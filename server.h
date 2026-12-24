@@ -30,6 +30,7 @@ struct cg_server {
 	struct wlr_renderer *renderer;
 	struct wlr_allocator *allocator;
 	struct wlr_session *session;
+	struct wl_listener session_active; /* sg-compositor: output_recover_init */
 	struct wl_listener display_destroy;
 
 	struct cg_seat *seat;

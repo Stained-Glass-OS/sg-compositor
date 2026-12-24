@@ -15,11 +15,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <xf86drm.h>
+#include <xf86drmMode.h>
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
 #include <wlr/backend/drm.h>
+#include <wlr/backend/session.h>
 #include <wlr/backend/wayland.h>
 #include <wlr/config.h>
 #if WLR_HAS_X11_BACKEND
@@ -71,10 +74,225 @@ update_output_manager_config(struct cg_server *server)
 			config_head->state.x = output_box.x;
 			config_head->state.y = output_box.y;
 		}
+		/* off only until its driver takes the mode again: still there */
+		if (output->recover.resetting && !output->powered_off) {
+			config_head->state.enabled = true;
+		}
 	}
 
 	wlr_output_manager_v1_set_configuration(server->output_manager_v1, config);
 	backdrop_update(server);
+}
+
+/* sg-compositor: a display driver that stops completing frames (recover.h):
+ * the output is turned off and on again at its mode, as a switch to another
+ * virtual terminal and back does, and as Windows resets a display driver. The
+ * output stays in the layout the whole time, so no window moves and no
+ * program sees a display go; the frame shown with the mode is drawn from the
+ * scene as it now is, so a session locked meanwhile shows its lock screen
+ * and never the desktop that was on the screen when it froze. */
+static int64_t
+clock_ms(clockid_t clock)
+{
+	struct timespec t = {0};
+	clock_gettime(clock, &t);
+	return (int64_t) t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static bool
+session_shown(struct cg_server *server)
+{
+	return !server->session || server->session->active;
+}
+
+static int output_recover_timer(void *data);
+
+/* the timer at the next moment there is something to look at, if any */
+static void
+output_recover_arm(struct cg_output *output)
+{
+	int64_t wait = 0;
+
+	if (session_shown(output->server)) {
+		wait = sg_recover_wait(&output->recover, clock_ms(CLOCK_MONOTONIC), clock_ms(CLOCK_BOOTTIME));
+	}
+	if (!output->recover_timer) {
+		if (!wait) {
+			return;
+		}
+		output->recover_timer = wl_event_loop_add_timer(wl_display_get_event_loop(output->server->wl_display),
+								output_recover_timer, output);
+	}
+	if (output->recover_timer) {
+		wl_event_source_timer_update(output->recover_timer, (int) wait);
+	}
+}
+
+/* only a real display has a driver to get stuck: a nested or headless output
+ * may rightly go without frames (its window hidden) */
+static bool
+output_recovers(struct cg_output *output)
+{
+#ifdef SG_MUTANT_NO_RECOVER
+	return false;
+#endif
+	return wlr_output_is_drm(output->wlr_output);
+}
+
+static bool
+output_connected(struct cg_output *output)
+{
+	int fd = wlr_backend_get_drm_fd(output->wlr_output->backend);
+	drmModeConnector *c =
+		fd < 0 ? NULL : drmModeGetConnectorCurrent(fd, wlr_drm_connector_get_id(output->wlr_output));
+	bool connected = !c || c->connection != DRM_MODE_DISCONNECTED;
+
+	drmModeFreeConnector(c);
+	return connected;
+}
+
+/* the stuck picture off the display; the output is still wanted on */
+static void
+output_turn_off_stuck(struct cg_output *output)
+{
+	struct wlr_output_state state;
+
+#ifdef SG_MUTANT_RECOVER_SAME_MODE
+	return;
+#endif
+	if (!output->wlr_output->enabled) {
+		return;
+	}
+	output->recover_setting = true;
+	wlr_output_state_init(&state);
+	wlr_output_state_set_enabled(&state, false);
+	if (!wlr_output_commit_state(output->wlr_output, &state)) {
+		wlr_log(WLR_ERROR, "Output %s: its driver does not even turn it off", output->wlr_output->name);
+	}
+	wlr_output_state_finish(&state);
+	output->recover_setting = false;
+}
+
+/* off, then on at the same mode with the scene as it is now */
+static bool
+output_set_mode_again(struct cg_output *output)
+{
+	struct wlr_output *wlr_output = output->wlr_output;
+	struct wlr_output_mode *mode = wlr_output->current_mode;
+	struct wlr_output_state state;
+	bool ok;
+
+	output_turn_off_stuck(output);
+	/* also when it could not be turned off: a full mode set by itself */
+	output->recover_setting = true;
+	wlr_output_state_init(&state);
+	wlr_output_state_set_enabled(&state, true);
+	if (mode) {
+		wlr_output_state_set_mode(&state, mode);
+	} else {
+		wlr_output_state_set_custom_mode(&state, wlr_output->width, wlr_output->height, wlr_output->refresh);
+	}
+	ok = wlr_scene_output_build_state(output->scene_output, &state, NULL) &&
+	     wlr_output_commit_state(wlr_output, &state);
+	wlr_output_state_finish(&state);
+	output->recover_setting = false;
+	return ok;
+}
+
+static int
+output_recover_timer(void *data)
+{
+	struct cg_output *output = data;
+	struct sg_recover *r = &output->recover;
+	const char *name = output->wlr_output->name;
+	bool known = r->resetting, flip = r->flip_since >= 0;
+	int64_t wait;
+
+	if (!session_shown(output->server) || !output->scene_output) {
+		sg_recover_pause(r);
+		return 0;
+	}
+	enum sg_recover_action action =
+		sg_recover_poll(r, clock_ms(CLOCK_MONOTONIC), clock_ms(CLOCK_BOOTTIME), &wait);
+	if (r->resetting && !known) {
+		wlr_log(WLR_ERROR, "Output %s: its display driver is stuck (%s): its mode is set again in %d s", name,
+			flip ? "a frame was never completed" : "every frame is refused", (int) ((wait + 500) / 1000));
+	}
+	if (r->resetting && !known && action != SG_RECOVER_RESET) {
+		/* stuck again so soon that the mode is only set later: dark until
+		 * then, not the old picture, which a lock would leave showing */
+		output_turn_off_stuck(output);
+	}
+	if (action == SG_RECOVER_FRAME && output->wlr_output->enabled) {
+		wlr_output_schedule_frame(output->wlr_output);
+	} else if (action == SG_RECOVER_RESET && !output_connected(output)) {
+		/* unplugged a moment ago, and the hotplug still to come */
+		r->next_reset = clock_ms(CLOCK_MONOTONIC) + 1000;
+	} else if (action == SG_RECOVER_RESET) {
+		bool ok = output_set_mode_again(output);
+		int64_t now = clock_ms(CLOCK_MONOTONIC);
+		sg_recover_tried(r, now, ok);
+		if (ok) {
+			wlr_log(WLR_ERROR, "Output %s: mode set again (try %d), waiting for a frame", name, r->attempts);
+		} else {
+			wlr_log(WLR_ERROR, "Output %s: its mode could not be set (try %d), again in %d s", name,
+				r->attempts, (int) ((r->next_reset - now + 500) / 1000));
+		}
+	}
+	output_recover_arm(output);
+	return 0;
+}
+
+/* a frame is on the screen */
+static void
+output_recover_completed(struct cg_output *output)
+{
+	int tries = sg_recover_completed(&output->recover, clock_ms(CLOCK_MONOTONIC));
+
+	if (tries) {
+		wlr_log(WLR_ERROR, "Output %s: showing frames again after %d mode set%s", output->wlr_output->name, tries,
+			tries == 1 ? "" : "s");
+		update_output_manager_config(output->server);
+	}
+	output_recover_arm(output);
+}
+
+/* the output was turned off, or its stuck driver is no longer anyone's concern */
+static void
+output_recover_cancel(struct cg_output *output)
+{
+	sg_recover_cancel(&output->recover);
+	output_recover_arm(output);
+}
+
+/* Another virtual terminal shown: no frames are expected, and none can be
+ * given. Back: wlroots has just set every output's mode (its listener was
+ * added first), each with a frame to complete. */
+static void
+handle_session_active(struct wl_listener *listener, void *data)
+{
+	struct cg_server *server = wl_container_of(listener, server, session_active);
+	struct cg_output *output;
+
+	wl_list_for_each (output, &server->outputs, link) {
+		if (!output_recovers(output)) {
+			continue;
+		}
+		sg_recover_pause(&output->recover);
+		if (server->session->active && output->wlr_output->enabled) {
+			sg_recover_committed(&output->recover, clock_ms(CLOCK_MONOTONIC));
+		}
+		output_recover_arm(output);
+	}
+}
+
+void
+output_recover_init(struct cg_server *server)
+{
+	if (server->session) {
+		server->session_active.notify = handle_session_active;
+		wl_signal_add(&server->session->events.active, &server->session_active);
+	}
 }
 
 static inline void
@@ -131,6 +349,10 @@ output_disable(struct cg_output *output)
 	struct wlr_output *wlr_output = output->wlr_output;
 	if (!wlr_output->enabled) {
 		wlr_log(WLR_DEBUG, "Not disabling already disabled output %s", wlr_output->name);
+		if (output->recover.resetting) {
+			output_recover_cancel(output);
+			output_layout_remove(output);
+		}
 		return;
 	}
 
@@ -190,8 +412,11 @@ handle_output_frame(struct wl_listener *listener, void *data)
 		return;
 	}
 
-	if (!magnifier_render_output(output)) {
-		wlr_scene_output_commit(output->scene_output, NULL);
+	output_recover_completed(output);
+	if (!magnifier_render_output(output) && !wlr_scene_output_commit(output->scene_output, NULL) &&
+	    output_recovers(output) && session_shown(output->server)) {
+		sg_recover_refused(&output->recover, clock_ms(CLOCK_MONOTONIC));
+		output_recover_arm(output);
 	}
 	/* the previous frame is presented: buffers let go before it are free */
 	cg_syncobj_frame();
@@ -211,8 +436,18 @@ handle_output_commit(struct wl_listener *listener, void *data)
 	 * - output layout change will also be called if needed to position the views
 	 * - always update output manager configuration even if the output is now disabled */
 
-	if (event->state->committed & OUTPUT_CONFIG_UPDATED) {
+	if ((event->state->committed & OUTPUT_CONFIG_UPDATED) && !output->recover_setting) {
 		update_output_manager_config(output->server);
+	}
+
+	if (!output_recovers(output)) {
+		return;
+	}
+	if (output->wlr_output->enabled) {
+		sg_recover_committed(&output->recover, clock_ms(CLOCK_MONOTONIC));
+		output_recover_arm(output);
+	} else if (!output->recover_setting) {
+		output_recover_cancel(output);
 	}
 }
 
@@ -452,7 +687,7 @@ output_relink(void *data)
 	struct cg_output *output = data;
 	struct wlr_output *wlr_output = output->wlr_output;
 
-	if (!wlr_output->enabled || output->powered_off || getenv("SG_MUTANT_NO_RELINK")) {
+	if (!wlr_output->enabled || output->powered_off || output->recover.resetting || getenv("SG_MUTANT_NO_RELINK")) {
 		return 0;
 	}
 	/* Setting the same mode again does not retrain the link: the kernel sees
@@ -488,6 +723,11 @@ output_relink(void *data)
 		wlr_output_schedule_frame(wlr_output);
 	} else {
 		wlr_log(WLR_ERROR, "Could not relink output %s", wlr_output->name);
+		if (output_recovers(output)) {
+			/* it is off now: on again as soon as its driver lets it */
+			sg_recover_lost(&output->recover, clock_ms(CLOCK_MONOTONIC));
+			output_recover_arm(output);
+		}
 	}
 	wlr_output_state_finish(&state);
 	return 0;
@@ -579,6 +819,9 @@ output_destroy(struct cg_output *output)
 	if (output->relink_timer) {
 		wl_event_source_remove(output->relink_timer);
 	}
+	if (output->recover_timer) {
+		wl_event_source_remove(output->recover_timer);
+	}
 
 	output_layout_remove(output);
 	magnifier_output_destroy(output);
@@ -621,6 +864,7 @@ handle_new_output(struct wl_listener *listener, void *data)
 	output->wlr_output = wlr_output;
 	wlr_output->data = output;
 	output->server = server;
+	sg_recover_init(&output->recover);
 
 	wl_list_insert(&server->outputs, &output->link);
 
@@ -763,6 +1007,13 @@ output_set_power(struct cg_output *output, bool on)
 	struct wlr_output *wlr_output = output->wlr_output;
 	struct cg_server *server = output->server;
 
+	if (!on && !wlr_output->enabled && output->recover.resetting) {
+		/* off while its driver was stuck: it stays off until it is wanted */
+		output->powered_off = true;
+		output_recover_cancel(output);
+		wlr_log(WLR_INFO, "Output %s powered off while its driver was stuck", wlr_output->name);
+		return;
+	}
 	if (on ? !output->powered_off : !wlr_output->enabled) {
 		return;
 	}
