@@ -32,6 +32,7 @@
 #include "lock.h"
 #include "seat.h"
 #include "server.h"
+#include "stack.h"
 #include "view.h"
 #include "wayland_app.h"
 #include "xwayland.h"
@@ -338,7 +339,8 @@ session_x11_activate(struct cg_server *server, unsigned long window)
  * taskbar asks when a Wine window is brought forward (its button, Start, a
  * program starting) while a Linux program's window is in front of it. They
  * stay shown and on the taskbar; XACTIVATE brings one forward again.
- * Elevated windows and the lock screen are in layers above and stay there. */
+ * Which elevated windows it comes above is stack.c's; the lock screen is in a
+ * layer above. */
 bool
 session_x11_desktop_front(struct cg_server *server)
 {
@@ -349,13 +351,25 @@ session_x11_desktop_front(struct cg_server *server)
 			continue;
 		}
 #ifndef SG_MUTANT_DESKTOP_NOT_RAISED
-		if (view->scene_tree) {
-			wlr_scene_node_raise_to_top(&view->scene_tree->node);
-		}
+		stack_desktop_front(view);
 		xwayland_surface_restack_above(xwayland_view_from_view(view)->xwayland_surface);
 #endif
+		stack_session_forward(server);
 		seat_set_focus(server->seat, view);
 		return true;
+	}
+	return false;
+}
+
+bool
+session_x11_has_desktop(struct cg_server *server)
+{
+	struct cg_view *view;
+
+	wl_list_for_each (view, &server->views, link) {
+		if (view->type == CAGE_XWAYLAND_VIEW && xwayland_view_is_shell_desktop(view)) {
+			return true;
+		}
 	}
 	return false;
 }
@@ -364,17 +378,20 @@ session_x11_desktop_front(struct cg_server *server)
  * the shell's keys (Start, Win+E, Win+R, Win+Tab...) are the shell's, as on
  * Windows -- they reached the Linux program and Start never opened (David
  * 2026-10-02 QA). The desktop comes in front with the focus first, so the key
- * reaches the shell. Not from an elevated window, the lock screen or a
- * consent prompt, which keep the keyboard. */
+ * reaches the shell. Not from the lock screen or a consent prompt, which keep
+ * the keyboard. */
 bool
 session_x11_super(struct cg_server *server, struct cg_view *focus)
 {
 #ifdef SG_MUTANT_SUPER_STAYS
 	return false;
 #endif
-	if (!focus || focus->elevated || lock_view_is_privileged(&server->lock, focus)) {
+	if (!focus || lock_view_is_privileged(&server->lock, focus)) {
 		return false;
 	}
+	/* from an administrator window too, whose own X server has no shell: the
+	 * person pressed the key, so the keyboard changes over (GitHub #36:
+	 * Win+number, Start); which windows are in front does not change */
 	if (focus->type == CAGE_XWAYLAND_VIEW && xwayland_view_is_shell_desktop(focus)) {
 		return false;
 	}
@@ -419,7 +436,10 @@ session_x11_minimize(struct cg_server *server, unsigned long window)
 			server->seat->grab_view = NULL;
 		}
 		if (seat_get_focus(server->seat) == view) {
-			elevated_focus_session(server);
+			struct cg_view *next = stack_next(server, view);
+			if (next) {
+				seat_set_focus(server->seat, next);
+			}
 		}
 	}
 	return true;
@@ -482,6 +502,7 @@ session_x11_list(struct cg_server *server, char *buf, size_t len)
 }
 bool session_x11_activate(struct cg_server *server, unsigned long window) { (void) server; (void) window; return false; }
 bool session_x11_super(struct cg_server *server, struct cg_view *focus) { (void) server; (void) focus; return false; }
+bool session_x11_has_desktop(struct cg_server *server) { (void) server; return false; }
 bool session_x11_minimize(struct cg_server *server, unsigned long window) { (void) server; (void) window; return false; }
 bool session_x11_close(struct cg_server *server, unsigned long window) { (void) server; (void) window; return false; }
 bool session_x11_kill(struct cg_server *server, unsigned long window, uid_t uid) { (void) server; (void) window; (void) uid; return false; }

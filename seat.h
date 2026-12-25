@@ -23,6 +23,12 @@ struct cg_seat {
 	/* ...whose press is held until the next key event, so it reaches the
 	 * new window after X's focus has moved there (0: none) */
 	uint32_t held_press_keycode;
+	/* ... with the keys already down (Alt of Alt+Tab), pressed again for the
+	 * session when the keyboard comes from an administrator window: its X
+	 * server and Wine never saw them pressed */
+	bool enter_skip_all;
+	uint32_t held_with[8];
+	size_t n_held_with;
 	struct wlr_seat *seat;
 	struct cg_server *server;
 	struct wl_listener destroy;
@@ -163,6 +169,7 @@ struct cg_drag_icon {
 
 struct cg_seat *seat_create(struct cg_server *server, struct wlr_backend *backend);
 void seat_destroy(struct cg_seat *seat);
+void seat_pointer_refresh(struct cg_seat *seat);
 struct cg_view *seat_get_focus(struct cg_seat *seat);
 void seat_set_focus(struct cg_seat *seat, struct cg_view *view);
 void seat_center_cursor(struct cg_seat *seat);

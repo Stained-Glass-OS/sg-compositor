@@ -22,6 +22,7 @@
 #include "output.h"
 #include "seat.h"
 #include "server.h"
+#include "stack.h"
 #include "view.h"
 #include "backdrop.h"
 #include "wayland_app.h"
@@ -204,6 +205,9 @@ view_position(struct cg_view *view)
 		if (view->scene_tree) {
 			wlr_scene_node_set_position(&view->scene_tree->node, view->lx, view->ly);
 		}
+#if CAGE_HAS_XWAYLAND
+		stack_view_changed(view);
+#endif
 		/* full screen (as Wine keeps it): every display, at once when they
 		 * are rearranged, turned or change mode -- left at the old size,
 		 * the desktop ran past a display moved left of the main one, or
@@ -365,6 +369,9 @@ view_unmap(struct cg_view *view)
 	if (view->server->seat->grab_view == view) {
 		view->server->seat->grab_view = NULL;
 	}
+#if CAGE_HAS_XWAYLAND
+	stack_view_unmapping(view);
+#endif
 	wlr_scene_node_destroy(&view->scene_tree->node);
 #ifndef SG_MUTANT_UNMAP_DANGLING_TREE
 	/* sg-compositor: gone with it -- every "if (view->scene_tree)" after
@@ -387,16 +394,13 @@ view_unmap(struct cg_view *view)
 	(void)had_focus;
 #ifndef SG_MUTANT_UNMAP_KEEPS_FOCUS
 	if (had_focus) {
-		struct cg_view *next;
-		wl_list_for_each (next, &server->views, link) {
-			bool unmanaged = false;
+		/* the one in front now, elevated or not (stack.c) */
+		struct cg_view *next = NULL;
 #if CAGE_HAS_XWAYLAND
-			unmanaged = next->type == CAGE_XWAYLAND_VIEW && !xwayland_view_should_manage(next);
+		next = stack_next(server, view);
 #endif
-			if (!unmanaged && next->wlr_surface) {
-				seat_set_focus(server->seat, next);
-				break;
-			}
+		if (next) {
+			seat_set_focus(server->seat, next);
 		}
 	}
 #endif
@@ -411,11 +415,9 @@ view_map(struct cg_view *view, struct wlr_surface *surface)
 	view->wlr_surface = surface;
 	surface->data = view;
 
-	/* sg-compositor: the session's windows at the bottom, elevated programs'
-	 * above them, privileged ones (lock screen, consent prompt) on top. */
-	if (view->elevated) {
-		parent = server->elevated_tree;
-	} else if (lock_view_is_privileged(&server->lock, view)) {
+	/* sg-compositor: the session's windows and elevated programs' (stack.c),
+	 * privileged ones (lock screen, consent prompt) on top. */
+	if (!view->elevated && lock_view_is_privileged(&server->lock, view)) {
 		parent = server->privileged_tree;
 	} else {
 		parent = server->normal_tree;
@@ -434,6 +436,10 @@ view_map(struct cg_view *view, struct wlr_surface *surface)
 	if (view->type == CAGE_XWAYLAND_VIEW && xwayland_view_is_shell_desktop(view)) {
 		backdrop_shell_up(server);
 	}
+#endif
+
+#if CAGE_HAS_XWAYLAND
+	stack_view_mapped(view);
 #endif
 
 	bool unmanaged = false;
@@ -456,7 +462,25 @@ view_map(struct cg_view *view, struct wlr_surface *surface)
 	/* sg-compositor: and they never take the focus. The program keeps it --
 	   Wine closes a combo box's list as soon as its window loses it, and
 	   the list that took it left nothing focused once it closed. */
-	if (!unmanaged) {
+	bool takes = !unmanaged;
+#if CAGE_HAS_XWAYLAND
+	/* sg-compositor: an elevated window whose Wine decides gets the keyboard
+	 * if that says it may, not for being new (elevated.c); and a window of
+	 * the session takes it from no administrator window that way: it opens
+	 * under it (GitHub #36). */
+	if (view->elevated && view->elevated->wine_decides) {
+		takes = takes && elevated_new_takes_keyboard(view);
+	} else if (takes && !view->elevated && !lock_view_is_privileged(&server->lock, view) &&
+		   elevated_keeps_keyboard(seat_get_focus(server->seat))) {
+		takes = false;
+		if (view->type != CAGE_XWAYLAND_VIEW || !xwayland_view_is_shell_desktop(view)) {
+			wlr_scene_node_place_below(&view->scene_tree->node,
+						   &seat_get_focus(server->seat)->scene_tree->node);
+		}
+	}
+	view->activate_asked = false;
+#endif
+	if (takes) {
 		seat_set_focus(server->seat, view);
 	}
 }

@@ -55,6 +55,7 @@
 #include "seat.h"
 #include "session_x11.h"
 #include "server.h"
+#include "stack.h"
 #include "view.h"
 #include "wayland_app.h"
 #if CAGE_HAS_XWAYLAND
@@ -94,6 +95,13 @@ desktop_view_at(struct cg_server *server, double lx, double ly, struct wlr_surfa
 	struct wlr_scene_buffer *scene_buffer = wlr_scene_buffer_from_node(node);
 	struct wlr_scene_surface *scene_surface = wlr_scene_surface_try_from_buffer(scene_buffer);
 	if (!scene_surface) {
+#if CAGE_HAS_XWAYLAND
+		/* sg-compositor: a session window over an elevated one (stack.c) */
+		struct cg_view *over = stack_piece_at(scene_buffer, lx, ly, surface, sx, sy);
+		if (over && lock_view_allowed(&server->lock, over)) {
+			return over;
+		}
+#endif
 		return NULL;
 	}
 
@@ -119,6 +127,29 @@ desktop_view_at(struct cg_server *server, double lx, double ly, struct wlr_surfa
 	return node->data;
 }
 
+/* The window that gets the pointer or a finger at lx,ly while a button or the
+ * finger is held: between the session and an elevated program, or two
+ * elevated programs, the one it was pressed in, wherever it goes, as on
+ * Windows (inside one X server the X server sees to it). */
+static struct cg_view *
+held_view_at(struct cg_server *server, struct wlr_surface *held, double lx, double ly, struct wlr_surface **surface,
+	     double *sx, double *sy)
+{
+	struct cg_view *view = desktop_view_at(server, lx, ly, surface, sx, sy);
+	struct cg_view *from = held ? view_from_wlr_surface(held) : NULL;
+#ifdef SG_MUTANT_DRAG_CROSSES
+	return view;
+#endif
+	if (!from || from->wlr_surface != held || !lock_view_allowed(&server->lock, from) ||
+	    (from->elevated == (view ? view->elevated : NULL) && (view || !from->elevated))) {
+		return view;
+	}
+	*surface = held;
+	*sx = lx - from->lx;
+	*sy = ly - from->ly;
+	return from;
+}
+
 static void
 press_cursor_button(struct cg_seat *seat, struct wlr_input_device *device, uint32_t time, uint32_t button,
 		    uint32_t state, double lx, double ly)
@@ -130,6 +161,13 @@ press_cursor_button(struct cg_seat *seat, struct wlr_input_device *device, uint3
 		struct wlr_surface *surface;
 		struct cg_view *view = desktop_view_at(server, lx, ly, &surface, &sx, &sy);
 		struct cg_view *current = seat_get_focus(seat);
+#if CAGE_HAS_XWAYLAND
+		/* sg-compositor: a window partly covered comes to the top, whether
+		 * its program had the keyboard already or not (stack.c) */
+		if (view) {
+			stack_pressed(view, lx, ly);
+		}
+#endif
 		if (view == current) {
 			return;
 		}
@@ -1052,6 +1090,10 @@ handle_key_event(struct wlr_keyboard *keyboard, struct cg_seat *seat, void *data
 		uint32_t held = seat->held_press_keycode;
 		seat->held_press_keycode = 0;
 		wlr_seat_set_keyboard(seat->seat, keyboard);
+		for (size_t i = 0; i < seat->n_held_with; i++) {
+			wlr_seat_keyboard_notify_key(seat->seat, event->time_msec, seat->held_with[i], WL_KEYBOARD_KEY_STATE_PRESSED);
+		}
+		seat->n_held_with = 0;
 		wlr_seat_keyboard_notify_key(seat->seat, event->time_msec, held, WL_KEYBOARD_KEY_STATE_PRESSED);
 	}
 	if (event->state == WL_KEYBOARD_KEY_STATE_RELEASED && take_consumed_release(keycode)) {
@@ -1068,10 +1110,11 @@ handle_key_event(struct wlr_keyboard *keyboard, struct cg_seat *seat, void *data
 		mark_consumed(keycode);
 		handled = true;
 	} else if ((modifiers & WLR_MODIFIER_ALT) && event->state == WL_KEYBOARD_KEY_STATE_PRESSED &&
-		   seat_get_focus(seat) && seat_get_focus(seat)->elevated && keysyms_have(syms, nsyms, XKB_KEY_Tab)) {
+		   seat_get_focus(seat) && seat_get_focus(seat)->elevated && keysyms_have(syms, nsyms, XKB_KEY_Tab) &&
+		   !session_x11_has_desktop(seat->server)) {
 		/* sg-compositor: Alt+Tab in an elevated window goes back to the
-		 * session, whose own switcher then lists every window. The
-		 * elevated display has no switcher of its own. */
+		 * session. With a shell there, its switcher opens (below, as from a
+		 * Linux program's window); without, only the keyboard goes. */
 		mark_consumed(keycode);
 		seat->switch_keycode = keycode; /* on its release, below */
 		handled = true;
@@ -1099,8 +1142,17 @@ handle_key_event(struct wlr_keyboard *keyboard, struct cg_seat *seat, void *data
 		 * from a Linux program's window, the desktop takes the keyboard
 		 * first (session_x11.c) */
 		seat->enter_skip_keycode = event->keycode;
+#ifndef SG_MUTANT_ALT_UNSEEN
+		seat->enter_skip_all = seat_get_focus(seat) && seat_get_focus(seat)->elevated;
+#endif
 		if (session_x11_super(seat->server, seat_get_focus(seat))) {
 #ifndef SG_MUTANT_SUPER_RACE
+			seat->n_held_with = 0;
+			for (size_t i = 0; seat->enter_skip_all && i < keyboard->num_keycodes && seat->n_held_with < 8; i++) {
+				if (keyboard->keycodes[i] != event->keycode) {
+					seat->held_with[seat->n_held_with++] = keyboard->keycodes[i];
+				}
+			}
 			/* its press goes with the next key event, not now: X's focus
 			 * moves with a request of its own, and a press sent with
 			 * it was lost -- only the release reached the shell, and
@@ -1110,6 +1162,7 @@ handle_key_event(struct wlr_keyboard *keyboard, struct cg_seat *seat, void *data
 #endif
 		}
 		seat->enter_skip_keycode = 0;
+		seat->enter_skip_all = false;
 	}
 	if (!handled && event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
 		/* sg-compositor: the user typing into an elevated window is
@@ -1608,7 +1661,8 @@ handle_touch_motion(struct wl_listener *listener, void *data)
 	}
 	struct wlr_touch_motion_event *event = data;
 
-	if (!wlr_seat_touch_get_point(seat->seat, event->touch_id)) {
+	struct wlr_touch_point *point = wlr_seat_touch_get_point(seat->seat, event->touch_id);
+	if (!point) {
 		return;
 	}
 
@@ -1617,7 +1671,7 @@ handle_touch_motion(struct wl_listener *listener, void *data)
 
 	double sx, sy;
 	struct wlr_surface *surface;
-	struct cg_view *view = desktop_view_at(seat->server, lx, ly, &surface, &sx, &sy);
+	struct cg_view *view = held_view_at(seat->server, point->surface, lx, ly, &surface, &sx, &sy);
 
 	if (view) {
 		wlr_seat_touch_point_focus(seat->seat, surface, event->time_msec, event->touch_id, sx, sy);
@@ -1824,7 +1878,10 @@ process_cursor_motion(struct cg_seat *seat, uint32_t time_msec, double dx, doubl
 	}
 #endif
 
-	struct cg_view *view = desktop_view_at(seat->server, seat->cursor->x, seat->cursor->y, &surface, &sx, &sy);
+	struct wlr_surface *held = wlr_seat->pointer_state.button_count && !wlr_seat->drag
+					   ? wlr_seat->pointer_state.focused_surface
+					   : NULL;
+	struct cg_view *view = held_view_at(seat->server, held, seat->cursor->x, seat->cursor->y, &surface, &sx, &sy);
 	if (!view) {
 		wlr_seat_pointer_clear_focus(wlr_seat);
 	} else if (wlr_seat->pointer_state.focused_surface != surface) {
@@ -1854,6 +1911,36 @@ process_cursor_motion(struct cg_seat *seat, uint32_t time_msec, double dx, doubl
 	}
 
 	seat_notify_activity(seat->server);
+}
+
+/* The windows changed under a pointer that did not move: it is in the one
+ * drawn there now, or the next press went to the window that was there. */
+void
+seat_pointer_refresh(struct cg_seat *seat)
+{
+	struct wlr_seat *wlr_seat = seat->seat;
+	struct wlr_surface *surface = NULL;
+	double sx, sy;
+	struct timespec now;
+
+	if (wlr_seat->pointer_state.button_count || seat->grab_view || wlr_seat->drag) {
+		return;
+	}
+	struct cg_view *view = desktop_view_at(seat->server, seat->cursor->x, seat->cursor->y, &surface, &sx, &sy);
+	if ((view ? surface : NULL) == wlr_seat->pointer_state.focused_surface) {
+		return;
+	}
+	if (!view) {
+		wlr_seat_pointer_clear_focus(wlr_seat);
+		return;
+	}
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	uint32_t ms = (uint32_t) (now.tv_sec * 1000 + now.tv_nsec / 1000000);
+	wlr_seat_pointer_notify_enter(wlr_seat, surface, sx, sy);
+	wlr_seat_pointer_notify_frame(wlr_seat);
+	wlr_seat_pointer_notify_motion(wlr_seat, ms, sx + 1.0 / 128, sy);
+	wlr_seat_pointer_notify_motion(wlr_seat, ms, sx, sy);
+	wlr_seat_pointer_notify_frame(wlr_seat);
 }
 
 static void
@@ -2770,7 +2857,8 @@ seat_set_focus(struct cg_seat *seat, struct cg_view *view)
 		size_t n = 0;
 		for (size_t i = 0; i < keyboard->num_keycodes && n < WLR_KEYBOARD_KEYS_CAP; i++) {
 #ifndef SG_MUTANT_ENTER_WITH_KEY
-			if (seat->enter_skip_keycode && keyboard->keycodes[i] == seat->enter_skip_keycode) {
+			if (seat->enter_skip_all ||
+			    (seat->enter_skip_keycode && keyboard->keycodes[i] == seat->enter_skip_keycode)) {
 				continue;
 			}
 #endif

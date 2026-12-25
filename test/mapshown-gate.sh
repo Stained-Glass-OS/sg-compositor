@@ -32,8 +32,6 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM
 cc -O2 -o "$T/client" "$HERE/test/mapshown-client.c" -lX11 || { echo "SKIP: no libX11 headers"; exit 77; }
 printf '#!/bin/sh\necho "$DISPLAY" > "%s/dpy.new"; mv "%s/dpy.new" "%s/dpy"\nexec "%s/client" idle 0\n' "$T" "$T" "$T" "$T" > "$T/session.sh"; chmod +x "$T/session.sh"
-# (a window made before the compositor manages the new display is another matter)
-printf '#!/bin/sh\nsleep 2\nexec "%s/client" top 40\n' "$T" > "$T/admin.sh"; chmod +x "$T/admin.sh"
 WLR_XWAYLAND="$HERE/test/xwayland-slowwm.py"; SG_XWAYLAND=$WLR_XWAYLAND; export WLR_XWAYLAND SG_XWAYLAND
 SG_COMPOSITOR_LOG=info WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
     "$COMP" -L "$T/priv.sock" -C "$T/ctl.sock" -U "$(id -u)" -- "$T/session.sh" >"$T/log" 2>&1 &
@@ -81,7 +79,9 @@ def report(what, r, n):
 
 report('ordinary windows', windows([t + '/client', 'top', str(many)], many, listed), many)
 report('menus and tooltips', windows([t + '/client', 'popup', '40'], 40, lambda w: green()), 40)
-report("an administrator program's", windows([run, '--control', t + '/ctl.sock', '--uid', str(os.getuid()), '--', t + '/admin.sh'], 40, admin), 40)
+report("an administrator program's", windows([run, '--control', t + '/ctl.sock', '--uid', str(os.getuid()), '--', t + '/client', 'top', '40'], 40, admin), 40)
+n = sum(windows([run, '--control', t + '/ctl.sock', '--uid', str(os.getuid()), '--', t + '/client', 'top', '1'], 1, admin)[1] for i in range(10))
+say(n == 10, 'ten administrator programs that open a window at once: %d shown' % n)
 say(ctl(b'LOCK').strip() == 'OK locked', 'locked')
 total, shown, l = windows([t + '/client', 'top', '40'], 40, lambda w: green() or ' focused ' in ctl(b'XWINDOWS'))
 say(total == 40 and shown == 0 and l >= 36, 'opened while locked: %d mapped, %d seen on the screen or with the keyboard; %d had their picture before their name' % (total, shown, l))

@@ -39,6 +39,7 @@ struct cg_view {
 	 * or NULL for the session's own. */
 	struct cg_elevated *elevated;
 	bool minimized;
+	bool activate_asked; /* it asked to come forward before it was mapped */
 	bool maximized;
 	struct wlr_box restore; /* geometry before maximising */
 	struct wlr_box fs_restore; /* an X window's geometry before full screen */

@@ -67,6 +67,7 @@
 #include "output.h"
 #include "seat.h"
 #include "server.h"
+#include "stack.h"
 #include "view.h"
 #if CAGE_HAS_XWAYLAND
 #include "decor.h"
@@ -162,6 +163,22 @@ covering(struct cg_server *server, double ox, double oy, pixman_region32_t *out)
 #if CAGE_HAS_XWAYLAND
 		if (decor_has(view)) {
 			top = decor_title_h(); /* its title bar, the compositor's, above it */
+		}
+#endif
+#if CAGE_HAS_XWAYLAND
+		/* an elevated window, less what of the session is over it */
+		int cx = 0, cy = 0;
+		const pixman_region32_t *over = view->elevated ? stack_cover_region(view, &cx, &cy) : NULL;
+		if (over) {
+			pixman_region32_t win, under;
+			pixman_region32_init_rect(&win, view->lx - cx, view->ly - cy, w, h);
+			pixman_region32_init(&under);
+			pixman_region32_subtract(&under, &win, over);
+			pixman_region32_translate(&under, (int) lround(cx - ox), (int) lround(cy - oy));
+			pixman_region32_union(out, out, &under);
+			pixman_region32_fini(&win);
+			pixman_region32_fini(&under);
+			continue;
 		}
 #endif
 		pixman_region32_union_rect(out, out, (int) lround(view->lx - ox), (int) lround(view->ly - top - oy), w, h + top);

@@ -55,6 +55,7 @@
 #include "lock.h"
 #include "seat.h"
 #include "server.h"
+#include "stack.h"
 #include "view.h"
 #include "xdg_shell.h"
 
@@ -252,7 +253,10 @@ wayland_app_minimize(struct cg_view *view)
 	}
 	if (seat_get_focus(server->seat) == view) {
 		wlr_xdg_toplevel_set_activated(xv_of(view)->xdg_toplevel, false);
-		elevated_focus_session(server);
+		struct cg_view *next = stack_next(server, view);
+		if (next) {
+			seat_set_focus(server->seat, next);
+		}
 	}
 }
 

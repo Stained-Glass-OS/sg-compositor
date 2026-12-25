@@ -46,6 +46,9 @@ wayland_server = dependency('wayland-server')
 # sg-compositor: title bars' text (decor.c), and their icons (_NET_WM_ICON)
 freetype       = dependency('freetype2')
 xcb            = dependency('xcb')
+# sg-compositor: shaped windows in the stacking order (stack.c)
+xcb_shape      = dependency('xcb-shape')
+threads        = dependency('threads')
 xkbcommon      = dependency('xkbcommon')
 libdrm         = dependency('libdrm')
 # sg-compositor: a pen's bus (built in or a USB tablet), seat.c
@@ -187,7 +190,7 @@ cage_headers = [
 ]
 
 if conf_data.get('CAGE_HAS_XWAYLAND', 0) == 1
-  cage_sources += ['xwayland.c', 'decor.c']
+  cage_sources += ['xwayland.c', 'decor.c', 'stack.c']
   cage_headers += ['xwayland.h', 'decor.h']
 endif
 
@@ -203,6 +206,8 @@ executable(
     libinput,
     freetype,
     xcb,
+    xcb_shape,
+    threads,
     egl,
     glesv2,
     pixman,

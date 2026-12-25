@@ -1,3 +1,33 @@
+sg-compositor (0.2.0+sg106) unstable; urgency=medium
+
+  * Administrator windows are windows among the person's, as on Windows (GitHub #36, ledger i1823):
+    over some, under others, partly covered. They were in front of all of the session's windows or
+    behind all of them (stack.c; how is in CLAUDE.md). A press on the visible part of one brings it
+    to the top and is delivered to it; a press on a window over it is that window's. The consent
+    prompt and the lock screen stay above everything, their input as before.
+  * A button or finger held in an administrator window stays with it until it is let go, over the
+    session's windows too, and the other way round.
+  * A window that closes or is minimized gives the keyboard to the window next in front.
+  * The session's programs can no longer bring an administrator window forward or minimize it, nor take
+    the keyboard from one, through the control socket (ACTIVATE, MINIMIZE, XDESKTOP, XACTIVATE;
+    ledger i1824, i1826, i1827). Wine decides by Windows' foreground rules and says so on the
+    administrator program's own X server (_SG_WINE_DECIDES), which only the SYSTEM account reaches;
+    sg-elevated-run says it for a program that is not Wine's. With an older Wine or sg-session the
+    commands work as before. A new window of such a program has the keyboard only if its Wine says
+    it may (_NET_WM_USER_TIME), else it opens under the window in front; the program hands the
+    keyboard to the session with _SG_YIELD. A session window that comes up meanwhile stays under it.
+  * The Windows key and Alt+Tab work from an administrator window: the shell gets them.
+  * The program of an administrator's display is started once the display is managed: a window it
+    opened before that was never shown (i1832; with sg-session's sg-elevated-run).
+  * Gate test-stack (QA VM only): the picture, clicks on both sides of every edge, the order held
+    against the X server's, lock, prompt, a program that holds the X server or closes the
+    compositor's connection to it, the commands, the marks; mutants SG_MUTANT_STACK_*,
+    SG_MUTANT_DRAG_CROSSES, SG_MUTANT_COMMANDS_OPEN. test-mapshown: ten programs that open a window at
+    once; mutant SG_MUTANT_READY_BEFORE_MANAGED.
+  * Build-Depends: libxcb-shape0-dev.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Fri, 25 Dec 2026 10:30:00 -0800
+
 sg-compositor (0.2.0+sg105) unstable; urgency=medium
 
   * When an administrator program's display ended, its xwayland_shell was looked at once more after

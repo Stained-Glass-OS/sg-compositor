@@ -106,13 +106,12 @@ struct cg_server {
 	struct wlr_scene_rect *shadow_frame[4];
 
 	/* sg-compositor: elevated programs' displays (elevated.c). Stacking, from
-	 * the bottom: the session's views, elevated programs' windows -- which no
-	 * session window can cover -- and privileged views (lock screen, consent
+	 * the bottom: the windows -- the session's views and elevated programs',
+	 * in one order (stack.c) -- and privileged views (lock screen, consent
 	 * prompt) on top of everything. */
 	struct wl_list elevated; /* cg_elevated::link */
 	struct wlr_scene_tree *backdrop_tree; /* beneath everything: backdrop.c */
 	struct wlr_scene_tree *normal_tree;
-	struct wlr_scene_tree *elevated_tree;
 	struct wlr_scene_tree *privileged_tree;
 	/* sg-compositor: a secure prompt's dimming, over the desktop and under
 	 * the prompt (lock.c) */

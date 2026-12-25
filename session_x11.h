@@ -15,6 +15,8 @@ bool session_x11_close(struct cg_server *server, unsigned long window);
 bool session_x11_kill(struct cg_server *server, unsigned long window, uid_t uid);
 bool session_x11_desktop_front(struct cg_server *server);
 struct cg_view;
+/* is the shell's desktop there, for its keys? */
+bool session_x11_has_desktop(struct cg_server *server);
 bool session_x11_super(struct cg_server *server, struct cg_view *focus);
 /* a Linux program's window, mapped while the taskbar frames them: not shown
  * until framed (unhold, as it unmaps) or a moment has passed */

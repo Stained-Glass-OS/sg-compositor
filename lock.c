@@ -48,6 +48,7 @@
 #include <wlr/util/log.h>
 
 #include "elevated.h"
+#include "stack.h"
 #include "secure_backdrop.h"
 #include "output.h"
 #include "seat.h"
@@ -1024,12 +1025,19 @@ handle_control_connection(int fd, uint32_t mask, void *data)
 		}
 	} else if (!strncmp(buf, "ACTIVATE ", 9)) {
 		/* The taskbar or the switcher brings an elevated window forward.
-		 * Anyone in the session may: it is focus, not input. */
+		 * Anyone in the session may while the program's Wine is an older one,
+		 * which has no other way; else only the SYSTEM account. */
 		int id = -1;
 		unsigned long window = 0;
 		if (!uid_may_lock(lock, uid)) {
 			AUDIT("refused ACTIVATE from uid %d", (int) uid);
 			reply = "ERR not permitted\n";
+		} else if (sscanf(buf + 9, "%d %lu", &id, &window) == 2 && elevated_refuses(lock->server, id) && !uid_may_unlock(lock, uid)) {
+			/* the person's programs do not bring an administrator window
+			 * forward, nor take the keyboard from one: Wine decides, by
+			 * Windows' foreground rules (GitHub #36) */
+			AUDIT("refused ACTIVATE from uid %d: an administrator window", (int) uid);
+			reply = "ERR refused\n";
 		} else if (sscanf(buf + 9, "%d %lu", &id, &window) == 2 && elevated_activate(lock->server, id, window)) {
 			reply = "OK\n";
 		} else {
@@ -1062,6 +1070,10 @@ handle_control_connection(int fd, uint32_t mask, void *data)
 		if (!uid_may_lock(lock, uid)) {
 			AUDIT("refused %.9s from uid %d", buf, (int) uid);
 			reply = "ERR not permitted\n";
+		} else if (buf[1] == 'A' && elevated_keeps_keyboard(seat_get_focus(lock->server->seat)) &&
+			   !uid_may_unlock(lock, uid)) {
+			AUDIT("refused XACTIVATE from uid %d: an administrator window has the keyboard", (int) uid);
+			reply = "ERR refused\n";
 		} else {
 			if (buf[1] == 'A' && sscanf(buf + 10, "%lu", &window) == 1) {
 				ok = session_x11_activate(lock->server, window);
@@ -1078,6 +1090,12 @@ handle_control_connection(int fd, uint32_t mask, void *data)
 		if (!uid_may_lock(lock, uid)) {
 			AUDIT("refused XDESKTOP from uid %d", (int) uid);
 			reply = "ERR not permitted\n";
+		} else if (elevated_keeps_keyboard(seat_get_focus(lock->server->seat)) && !uid_may_unlock(lock, uid)) {
+			/* the person's programs do not bring an administrator window
+			 * forward, nor take the keyboard from one: Wine decides, by
+			 * Windows' foreground rules (GitHub #36) */
+			AUDIT("refused XDESKTOP from uid %d: an administrator window has the keyboard", (int) uid);
+			reply = "ERR refused\n";
 		} else {
 			reply = session_x11_desktop_front(lock->server) ? "OK\n" : "ERR no desktop\n";
 		}
@@ -1088,10 +1106,25 @@ handle_control_connection(int fd, uint32_t mask, void *data)
 		if (!uid_may_lock(lock, uid)) {
 			AUDIT("refused MINIMIZE from uid %d", (int) uid);
 			reply = "ERR not permitted\n";
+		} else if (sscanf(buf + 9, "%d %lu", &id, &window) == 2 && elevated_refuses(lock->server, id) && !uid_may_unlock(lock, uid)) {
+			/* the person's programs do not bring an administrator window
+			 * forward, nor take the keyboard from one: Wine decides, by
+			 * Windows' foreground rules (GitHub #36) */
+			AUDIT("refused MINIMIZE from uid %d: an administrator window", (int) uid);
+			reply = "ERR refused\n";
 		} else if (sscanf(buf + 9, "%d %lu", &id, &window) == 2 && elevated_minimize(lock->server, id, window)) {
 			reply = "OK\n";
 		} else {
 			reply = "ERR no such window\n";
+		}
+	} else if (!strcmp(buf, "STACK")) {
+		/* the windows' one order, bottom to top (stack.c), for the gates */
+		static char order[16384];
+		if (!uid_may_lock(lock, uid)) {
+			reply = "ERR not permitted\n";
+		} else {
+			stack_list(lock->server, order, sizeof(order));
+			reply = order;
 		}
 	} else if (!strcmp(buf, "WINDOWS")) {
 		static char list[8192];
@@ -1366,9 +1399,15 @@ unisolate(struct cg_lock *lock, const char *event)
 	}
 #endif
 	if (view && !view->minimized && !lock_view_is_privileged(lock, view)) {
+		/* the windows' order stays: it may not be the one in front */
+		lock->restoring = true;
 		seat_set_focus(server->seat, view);
+		lock->restoring = false;
 	} else {
 		elevated_focus_session(server);
+#if CAGE_HAS_XWAYLAND
+		stack_session_forward(server);
+#endif
 	}
 	magnifier_state_changed(server);
 	capture_border_update_visibility(server);

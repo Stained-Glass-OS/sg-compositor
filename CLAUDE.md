@@ -304,25 +304,45 @@ its window manager:
   client before `elevated_adopt()` has recorded it (the session's Xwayland
   bound one and died); the xwm destroys itself on hang-up but leaves
   `xwayland->xwm` dangling (detected by the seat it dropped).
-- **Its windows**: a scene layer of their own, below privileged views, that
-  takes turns with the session's windows as on Windows (sg95, GitHub #36):
-  in front while an elevated window has the focus (`elevated_view_focused`,
-  `ACTIVATE`), behind the session's layer once a session view takes it
-  (`elevated_session_focused` from `seat_set_focus`: a click, Alt+Tab,
-  XDESKTOP). It used to stay above every session window (so a session
-  program could not cover it), and the session's menus opened behind it;
-  Windows lets any window cover an elevated one. Behind the session means
-  hidden: all Wine windows live in one desktop window. Managed windows go where they ask
+- **Its windows** are windows among the session's, as on Windows (stack.c,
+  GitHub #36): over some, under others, partly covered; below privileged
+  views. All Wine windows of the session live in one desktop window, one
+  picture, so stack.c keeps the one order the two X servers cannot know:
+  the desktop's X children in X's order (its own xcb connection,
+  SubstructureNotify, never waiting for an answer -- a program holding the X
+  server must not hold up a prompt) with the elevated windows between them.
+  Elevated windows are drawn over the desktop, and over each the pieces of
+  the desktop's picture where a session window above it is; the pieces are
+  children of the elevated window's scene node, so what hides it (lock,
+  minimize) hides them. `desktop_view_at` answers a piece with the desktop:
+  input is the picture's. Traps: X reports nothing when a window it has in
+  front already is raised, so a press on it is handled here
+  (`stack_pressed`), and any other activation is Wine's to name
+  (`_SG_FOREGROUND` on the desktop window); always-on-top windows are marked
+  `_SG_TOPMOST` by Wine (the taskbar is known by its shape); the keyboard
+  given back after a lock or prompt must not raise (`lock.restoring`).
+  `STACK` on the control socket lists the order. Gate: `make test-stack`,
+  VM only. Managed windows go where they ask
   (`request_configure`), are moved and resized by `_NET_WM_MOVERESIZE` (Wine
   sends it for a drag on its title bar; SYSTEM's HKCU has `Decorated=N`, so
   Wine draws the caption), minimised (hidden) and maximised. They keep their
   place relative to the session's layout box (Remote Desktop). While locked
   they are hidden and unfocusable like any session window.
-- **Keyboard**: Alt+Tab in an elevated window gives the focus back to the
-  session (on the Tab's *release*: switching on the press handed the session
-  a Tab it never saw released, and it repeated for ever). `ACTIVATE <display>
-  <window>` (anyone in the session: focus, not input) brings one forward --
-  the taskbar's button (wine-sg 0290, through `sg-lockctl ACTIVATE`).
+- **Who may bring one forward** (GitHub #36): the program's Wine, by Windows'
+  foreground rules. It sets `_SG_WINE_DECIDES` on its display's root window
+  (read when we attach, then followed); then the session's account is refused
+  `ACTIVATE`, `MINIMIZE`, and `XDESKTOP`/`XACTIVATE` while one of its windows
+  has the keyboard, and a new window gets it only if `_NET_WM_USER_TIME` is
+  not 0. `_NET_ACTIVE_WINDOW` brings a window forward, `_SG_YIELD` (a client
+  message to that root) gives the session the keyboard. sg-elevated-run writes
+  `refuse` after the display number for a program that is not Wine's: the
+  commands are refused, its new windows take the keyboard as ever. Neither
+  mark: an older Wine, everything as before.
+- **Start**: the ready pipe is closed only when the window manager has the
+  display; sg-elevated-run waits for that. wlroots does not look for windows
+  that are there already.
+- **Keyboard**: the Windows key and Alt+Tab in an elevated window go to the
+  shell, with the keys held down pressed again for it (`enter_skip_all`).
   `WINDOWS` lists them (`<display> <window> x y w h shown|minimized|hidden
   focused|- title`, then `END`).
 - **Clipboard and drag and drop** (UIPI's rule): each elevated display has a

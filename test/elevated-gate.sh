@@ -200,7 +200,7 @@ else fail "XTEST/XSendEvent reached nothing in the session either -- section 2 p
 # The user copies text in the session, while it has the focus.
 printf 'fromsession' | DISPLAY="$UD" xclip -selection clipboard -i & XCPID=$!
 sleep 1
-[ "$(ctl "ACTIVATE ${EDPY#:} $WIN")" = OK ] && pass "ACTIVATE from the session's account (the taskbar)" || fail "ACTIVATE refused"
+[ "$(ectl "ACTIVATE ${EDPY#:} $WIN")" = OK ] && pass "ACTIVATE from the session's account (the taskbar)" || fail "ACTIVATE refused"
 sleep 1
 owner() { as_e DISPLAY="$EDPY" XAUTHORITY="$EAUTH" "$T/fx" owner 2>/dev/null; }
 [ "$(owner)" = "OWNER 0x0" ] && pass "activating it did not offer it the session's clipboard" \
@@ -209,12 +209,14 @@ k0=$(keys)
 type_keys "back"
 sleep 1
 [ "$(( $(keys) - k0 ))" -eq 4 ] && pass "and it has the keyboard again" || fail "after ACTIVATE: $(( $(keys) - k0 )) of 4 keys"
-# the taskbar minimizes it (its button clicked while it is in front), and
-# brings it back
-[ "$(ctl "MINIMIZE ${EDPY#:} $WIN")" = OK ] && sleep 1 && case "$(row)" in *" minimized "*) true ;; *) false ;; esac \
-    && pass "MINIMIZE from the session's account (the taskbar) minimizes it" || fail "MINIMIZE: [$(row)]"
-[ "$(ctl "MINIMIZE ${EDPY#:} 99999999")" = "ERR no such window" ] && pass "MINIMIZE of an unknown window: ERR" || fail "MINIMIZE unknown window"
-[ "$(ctl "ACTIVATE ${EDPY#:} $WIN")" = OK ] && sleep 1 && case "$(row)" in *" shown focused "*) true ;; *) false ;; esac \
+# the session's account may neither bring it forward nor minimize it (it is not
+# a Wine program, GitHub #36); the SYSTEM account may
+[ "$(ctl "MINIMIZE ${EDPY#:} $WIN")$(ctl "ACTIVATE ${EDPY#:} $WIN")" = "ERR refusedERR refused" ] \
+    && pass "MINIMIZE and ACTIVATE from the session's account are refused" || fail "the session's account may MINIMIZE or ACTIVATE it"
+[ "$(ectl "MINIMIZE ${EDPY#:} $WIN")" = OK ] && sleep 1 && case "$(row)" in *" minimized "*) true ;; *) false ;; esac \
+    && pass "MINIMIZE (the SYSTEM account's) minimizes it" || fail "MINIMIZE: [$(row)]"
+[ "$(ectl "MINIMIZE ${EDPY#:} 99999999")" = "ERR no such window" ] && pass "MINIMIZE of an unknown window: ERR" || fail "MINIMIZE unknown window"
+[ "$(ectl "ACTIVATE ${EDPY#:} $WIN")" = OK ] && sleep 1 && case "$(row)" in *" shown focused "*) true ;; *) false ;; esac \
     && pass "and ACTIVATE brings it back, focused" || fail "restore: [$(row)]"
 
 # The real pointer (the privileged virtual pointer): a click on it after the
@@ -249,7 +251,7 @@ ptr m 540 350 d u
 sleep 1
 case "$(row)" in *" shown - "*) pass "a click where they overlap reaches the session's window in front, not it" ;;
     *) fail "a click on the covered part focused it: [$(row)]" ;; esac
-ctl "ACTIVATE ${EDPY#:} $WIN" >/dev/null
+ectl "ACTIVATE ${EDPY#:} $WIN" >/dev/null
 sleep 1
 [ "$(magenta $OVER)" -gt 5000 ] && pass "ACTIVATE (its taskbar button) brings it in front again" \
     || fail "after ACTIVATE it is still behind ($(magenta $OVER) magenta)"
@@ -272,7 +274,7 @@ out=$(DISPLAY="$UD" timeout 5 xclip -o -selection clipboard 2>/dev/null)
 head -c 64 /dev/urandom > "$T/blob"
 DISPLAY="$UD" xclip -selection clipboard -t image/png -i "$T/blob" & XCPID=$!
 sleep 1
-ctl "ACTIVATE ${EDPY#:} $WIN" >/dev/null
+ectl "ACTIVATE ${EDPY#:} $WIN" >/dev/null
 sleep 1
 type_keys "i"
 sleep 1
@@ -286,7 +288,7 @@ sleep 1
 r=$(row)
 case "$r" in *" hidden "*) pass "locked: the elevated window is hidden" ;; *) fail "locked: [$r]" ;; esac
 # The session tries to bring it forward while locked (the taskbar's request).
-ctl "ACTIVATE ${EDPY#:} $WIN" >/dev/null
+ectl "ACTIVATE ${EDPY#:} $WIN" >/dev/null
 sleep 1
 case "$(row)" in *" hidden - "*) pass "locked: ACTIVATE neither shows nor focuses it" ;; *) fail "locked, after ACTIVATE: [$(row)]" ;; esac
 k0=$(keys)
@@ -302,7 +304,7 @@ case "$(row)" in *" shown "*) pass "unlocked: it is back" ;; *) fail "unlocked: 
 # re-creates a GTK program's main window): the compositor shows the dialog on
 # top, and the elevated X server must route the click to it too, not to the
 # main window under it (BleachBit's "Font check" took no clicks).
-ctl "ACTIVATE ${EDPY#:} $WIN" >/dev/null    # in front (after the unlock the session may have the focus)
+ectl "ACTIVATE ${EDPY#:} $WIN" >/dev/null    # in front (after the unlock the session may have the focus)
 as_e DISPLAY="$EDPY" XAUTHORITY="$EAUTH" "$T/fx" dialog "$T/e/dialog.log" >/dev/null 2>&1 &
 _w=0; while ! grep -q '^MAPPED' "$T/e/dialog.log" 2>/dev/null && [ $_w -lt 30 ]; do sleep 0.5; _w=$((_w+1)); done
 sleep 1

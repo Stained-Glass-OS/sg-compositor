@@ -66,6 +66,7 @@
 #include "public_capture.h"
 #include "seat.h"
 #include "server.h"
+#include "stack.h"
 #include "syncobj.h"
 #include "view.h"
 #include "xdg_shell.h"
@@ -387,6 +388,18 @@ sg_log_level(void)
 	return WLR_ERROR;
 }
 
+#if CAGE_HAS_XWAYLAND
+/* sg-compositor: the session's X server is up (again): its windows' order is
+ * followed (stack.c) */
+static struct cg_server *xwayland_server;
+
+static void
+handle_xwayland_ready(struct wl_listener *listener, void *data)
+{
+	stack_connect(xwayland_server);
+}
+#endif
+
 int
 main(int argc, char *argv[])
 {
@@ -516,7 +529,6 @@ main(int argc, char *argv[])
 	/* sg-compositor: stacking layers, bottom to top (see server.h). */
 	backdrop_init(&server);
 	server.normal_tree = wlr_scene_tree_create(&server.scene->tree);
-	server.elevated_tree = wlr_scene_tree_create(&server.scene->tree);
 	/* capture borders: above every window, below the dimming and the secure layers */
 	server.capture_border_tree = wlr_scene_tree_create(&server.scene->tree);
 	/* the volume indicator (osd.c): over the windows too, below the dimming and the secure layers */
@@ -536,7 +548,7 @@ main(int argc, char *argv[])
 		}
 		wlr_scene_node_set_enabled(&server.shadow_frame_tree->node, false);
 	}
-	if (!server.normal_tree || !server.elevated_tree || !server.privileged_tree) {
+	if (!server.normal_tree || !server.privileged_tree) {
 		wlr_log(WLR_ERROR, "Unable to create the scene layers");
 		ret = 1;
 		goto end;
@@ -744,9 +756,12 @@ main(int argc, char *argv[])
 	struct wlr_xcursor_manager *xcursor_manager = NULL;
 	struct wlr_xwayland *xwayland = wlr_xwayland_create(server.wl_display, compositor, true);
 	server.xwayland = xwayland;
+	xwayland_server = &server;
+	struct wl_listener xwayland_ready = {.notify = handle_xwayland_ready};
 	if (!xwayland) {
 		wlr_log(WLR_ERROR, "Cannot create XWayland server");
 	} else {
+		wl_signal_add(&xwayland->events.ready, &xwayland_ready);
 		server.new_xwayland_surface.notify = handle_xwayland_surface_new;
 		wl_signal_add(&xwayland->events.new_surface, &server.new_xwayland_surface);
 
@@ -811,6 +826,7 @@ main(int argc, char *argv[])
 	wl_display_run(server.wl_display);
 
 #if CAGE_HAS_XWAYLAND
+	stack_disconnect();
 	wlr_xwayland_destroy(xwayland);
 	server.xwayland = NULL;
 	wlr_xcursor_manager_destroy(xcursor_manager);

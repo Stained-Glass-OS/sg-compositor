@@ -17,13 +17,9 @@
  *   - Its windows are composited into the desktop as ordinary windows: placed
  *     where they ask, moved and resized by their title bars and borders
  *     (_NET_WM_MOVERESIZE), minimised, maximised, focused by a click. They
- *     take turns in front with the session's windows, as on Windows, where an
- *     elevated window is one window among the others: in front while one of
- *     them has the focus (a click on it, its taskbar button, Alt+Tab, a new
- *     window of it), behind the session's once the session takes the focus
- *     (a click on its desktop or one of its windows, Alt+Tab) -- they stayed
- *     above everything, the session's windows and menus behind them
- *     (GitHub #36). Always below the lock screen and consent prompt. While
+ *     are windows among the session's, as on Windows: over some, under
+ *     others, partly covered (stack.c, GitHub #36).
+ *     Always below the lock screen and consent prompt. While
  *     the machine is locked they are hidden and get no input, like any
  *     session window.
  *   - The user's keyboard and pointer reach them through this compositor. No
@@ -54,6 +50,7 @@
 #define _GNU_SOURCE
 #include "elevated.h"
 #include "session_x11.h"
+#include "stack.h"
 #include "decor.h"
 
 #include <errno.h>
@@ -372,6 +369,138 @@ handle_new_surface(struct wl_listener *listener, void *data)
 	xwayland_view_create(e->server, data, e);
 }
 
+static struct wlr_xwayland_surface *xsurface_of(struct cg_view *view);
+static struct cg_server *elevated_server; /* wlroots' event hook has no argument of ours */
+
+static void
+read_decides(struct cg_elevated *e, xcb_connection_t *c)
+{
+	xcb_window_t root = xcb_setup_roots_iterator(xcb_get_setup(c)).data->root;
+	xcb_get_property_reply_t *r = xcb_get_property_reply(
+		c, xcb_get_property(c, 0, root, e->atom_decides, XCB_ATOM_CARDINAL, 0, 1), NULL);
+	bool on = r && r->format == 32 && xcb_get_property_value_length(r) >= 4 &&
+		  *(uint32_t *) xcb_get_property_value(r) != 0;
+
+	free(r);
+	if (on && !e->wine_decides) {
+		/* for good: the display lives as long as its program */
+		e->wine_decides = true;
+		AUDIT("elevated display :%d: its Wine decides which of its windows come forward", e->id);
+	}
+}
+
+/* Events of the elevated X servers, before wlroots sees them: the mark, and
+ * the program handing the keyboard to the session (a session window comes
+ * forward, which wineserver allowed). Both come over its own X server. */
+static int
+handle_root_event(struct wlr_xwm *xwm, xcb_generic_event_t *event)
+{
+	struct cg_elevated *e;
+	int type = event->response_type & 0x7f;
+
+	if (type != XCB_PROPERTY_NOTIFY && type != XCB_CLIENT_MESSAGE) {
+		return 0;
+	}
+	wl_list_for_each (e, &elevated_server->elevated, link) {
+		if (e->xwayland && e->xwayland->xwm == xwm) {
+			break;
+		}
+	}
+	if (&e->link == &elevated_server->elevated) {
+		return 0;
+	}
+	if (type == XCB_PROPERTY_NOTIFY) {
+		if (e->atom_decides && ((xcb_property_notify_event_t *) event)->atom == e->atom_decides) {
+			read_decides(e, wlr_xwayland_get_xwm_connection(e->xwayland));
+			return 1;
+		}
+	} else if (e->atom_yield && ((xcb_client_message_event_t *) event)->type == e->atom_yield) {
+		struct cg_view *focus = seat_get_focus(e->server->seat);
+		if (focus && focus->elevated == e) {
+			elevated_focus_session(e->server);
+			stack_session_forward(e->server);
+		}
+		return 1;
+	}
+	return 0;
+}
+
+static xcb_atom_t
+atom_of(xcb_connection_t *c, xcb_intern_atom_cookie_t cookie)
+{
+	xcb_intern_atom_reply_t *r = xcb_intern_atom_reply(c, cookie, NULL);
+	xcb_atom_t atom = r ? r->atom : XCB_ATOM_NONE;
+	free(r);
+	return atom;
+}
+
+/* The mark is read here too: set before this, its event would be missed. The
+ * answers also mean that the X server has done all that was asked before. */
+static void
+watch_root(struct cg_elevated *e)
+{
+	static const char decides[] = "_SG_WINE_DECIDES", yield[] = "_SG_YIELD", user_time[] = "_NET_WM_USER_TIME";
+	xcb_connection_t *c = wlr_xwayland_get_xwm_connection(e->xwayland);
+	xcb_intern_atom_cookie_t d = xcb_intern_atom(c, 0, sizeof(decides) - 1, decides);
+	xcb_intern_atom_cookie_t y = xcb_intern_atom(c, 0, sizeof(yield) - 1, yield);
+
+	xcb_intern_atom_cookie_t u = xcb_intern_atom(c, 0, sizeof(user_time) - 1, user_time);
+
+	elevated_server = e->server;
+	e->atom_decides = atom_of(c, d);
+	e->atom_yield = atom_of(c, y);
+	e->atom_user_time = atom_of(c, u);
+	e->xwayland->user_event_handler = handle_root_event;
+	if (e->atom_decides) {
+		read_decides(e, c);
+	}
+}
+
+bool
+elevated_refuses(struct cg_server *server, int id)
+{
+	struct cg_elevated *e;
+#ifdef SG_MUTANT_COMMANDS_OPEN
+	return false;
+#endif
+	wl_list_for_each (e, &server->elevated, link) {
+		if (e->id == id) {
+			return e->wine_decides || e->refuse;
+		}
+	}
+	return false;
+}
+
+bool
+elevated_new_takes_keyboard(struct cg_view *view)
+{
+	struct cg_elevated *e = view->elevated;
+	xcb_connection_t *c;
+	xcb_get_property_reply_t *r;
+	bool takes = true;
+
+	if (view->activate_asked || !e->atom_user_time) {
+		return view->activate_asked;
+	}
+	c = wlr_xwayland_get_xwm_connection(e->xwayland);
+	r = xcb_get_property_reply(c, xcb_get_property(c, 0, xsurface_of(view)->window_id, e->atom_user_time,
+						       XCB_ATOM_CARDINAL, 0, 1), NULL);
+	if (r && r->format == 32 && xcb_get_property_value_length(r) >= 4) {
+		takes = *(uint32_t *) xcb_get_property_value(r) != 0;
+	}
+	free(r);
+	return takes;
+}
+
+bool
+elevated_keeps_keyboard(struct cg_view *view)
+{
+#ifdef SG_MUTANT_COMMANDS_OPEN
+	return false;
+#endif
+	return view && view->elevated && (view->elevated->wine_decides || view->elevated->refuse);
+}
+
 /* The broker writes the display number once Xwayland has said it is ready;
  * only then may the window manager connect (xcb waits for the X server's
  * reply, and the X server first waits for us). */
@@ -394,8 +523,10 @@ handle_ready(int fd, uint32_t mask, void *data)
 	}
 	wl_event_source_remove(e->ready_source);
 	e->ready_source = NULL;
+#ifdef SG_MUTANT_READY_BEFORE_MANAGED
 	close(e->ready_fd);
 	e->ready_fd = -1;
+#endif
 
 	errno = 0;
 	id = strtol(e->ready_buf, &end, 10);
@@ -418,7 +549,17 @@ handle_ready(int fd, uint32_t mask, void *data)
 		}
 		return 0;
 	}
-	AUDIT("elevated display :%d ready (uid %d)", e->id, (int) e->uid);
+	e->refuse = !strcmp(end, "\nrefuse\n");
+	watch_root(e);
+	/* The X server has all of the window manager's requests now, so no window
+	 * can be made behind its back (wlroots 0.18 does not look for windows that
+	 * are there already: they were never shown, i1832). Closing the pipe says
+	 * so to sg-elevated-run, which starts the program then. */
+	if (e->ready_fd >= 0) {
+		close(e->ready_fd);
+		e->ready_fd = -1;
+	}
+	AUDIT("elevated display :%d ready (uid %d)%s", e->id, (int) e->uid, e->refuse ? ", not a Wine program" : "");
 	return 0;
 }
 
@@ -521,6 +662,7 @@ view_move_to(struct cg_view *view, int x, int y)
 	if (view->scene_tree) {
 		wlr_scene_node_set_position(&view->scene_tree->node, x, y);
 	}
+	stack_view_changed(view);
 }
 
 /* Raise a window and, above it, its own dialogs and menus. */
@@ -537,6 +679,7 @@ elevated_raise(struct cg_view *view)
 	 * follows the screen's, or a click on a dialog reaches the window under
 	 * it (one whose X window was made later, as when Wine re-creates it). */
 	wlr_scene_node_raise_to_top(&view->scene_tree->node);
+	stack_raise(view);
 	xwayland_surface_restack_above(xs);
 	wl_list_for_each_reverse (other, &view->server->views, link) {
 		struct wlr_xwayland_surface *p;
@@ -546,6 +689,7 @@ elevated_raise(struct cg_view *view)
 		for (p = xsurface_of(other)->parent; p; p = p->parent) {
 			if (p == xs) {
 				wlr_scene_node_raise_to_top(&other->scene_tree->node);
+				stack_raise(other);
 				xwayland_surface_restack_above(xsurface_of(other));
 				break;
 			}
@@ -574,43 +718,51 @@ elevated_focus_session(struct cg_server *server)
 	}
 }
 
-/* The elevated displays' layer in front of the session's windows, or behind
- * them. All of the session's Wine windows live in one desktop window, so
- * behind them means hidden until one of the elevated windows is brought
- * forward again (its taskbar button, Alt+Tab, a click while it shows), as
- * the session's Linux windows take turns with that desktop (XDESKTOP). */
-static void
-elevated_layer_front(struct cg_server *server, bool front)
-{
-	if (!server->elevated_tree || !server->normal_tree) {
-		return;
-	}
-	if (front) {
-		wlr_scene_node_place_above(&server->elevated_tree->node, &server->normal_tree->node);
-	} else {
-		wlr_scene_node_place_below(&server->elevated_tree->node, &server->normal_tree->node);
-	}
-}
-
 void
 elevated_view_focused(struct cg_view *view)
 {
-	elevated_layer_front(view->server, true);
-	elevated_raise(view);
+	if (!view->server->lock.restoring) {
+		elevated_raise(view);
+	}
 }
 
-/* A session window took the focus: the elevated windows go behind the
- * session's, as any window behind the one activated on Windows (GitHub #36:
- * the Registry Editor stayed in front of every window and menu). Not for
- * the lock screen or a consent prompt, which are above both. */
+/* A Linux program's window took the focus: in front of the elevated windows
+ * too, its own dialogs above it (GitHub #36). The shell's desktop does not
+ * come in front as a whole: which of the windows in it comes above which
+ * elevated one is stack.c's. Not for the lock screen or a consent prompt,
+ * which are above all of them. */
 void
 elevated_session_focused(struct cg_server *server, struct cg_view *view)
 {
 #ifndef SG_MUTANT_ELEVATED_ALWAYS_ON_TOP
-	if (view->elevated || lock_view_is_privileged(&server->lock, view)) {
+	struct cg_view *other;
+	if (view->elevated || server->lock.restoring || lock_view_is_privileged(&server->lock, view) || !view->scene_tree ||
+	    (view->type == CAGE_XWAYLAND_VIEW && xwayland_view_is_shell_desktop(view))) {
 		return;
 	}
-	elevated_layer_front(server, false);
+	wl_list_for_each (other, &server->views, link) {
+		if (other->elevated && other->scene_tree) {
+			break;
+		}
+	}
+	if (&other->link == &server->views) {
+		return; /* no elevated window */
+	}
+	wlr_scene_node_raise_to_top(&view->scene_tree->node);
+	if (view->type != CAGE_XWAYLAND_VIEW) {
+		return;
+	}
+	wl_list_for_each_reverse (other, &server->views, link) {
+		if (other == view || other->elevated || other->type != CAGE_XWAYLAND_VIEW || !other->scene_tree) {
+			continue;
+		}
+		for (struct wlr_xwayland_surface *p = xsurface_of(other)->parent; p; p = p->parent) {
+			if (p == xsurface_of(view)) {
+				wlr_scene_node_raise_to_top(&other->scene_tree->node);
+				break;
+			}
+		}
+	}
 #else
 	(void) server;
 	(void) view;
@@ -650,6 +802,28 @@ elevated_set_maximized(struct cg_view *view, bool want)
 	}
 }
 
+/* Where a new window goes. Its Wine says whether it may come forward, as it
+ * maps it or later (_NET_ACTIVE_WINDOW); until then it is right under the window in front, or
+ * over its owner, and has no keyboard (view_map). Menus and tooltips, and
+ * windows of a program whose Wine does not decide, come on top. */
+static void
+place_new(struct cg_view *view)
+{
+	struct wlr_xwayland_surface *xs = xsurface_of(view);
+	struct cg_view *other, *owner = NULL;
+
+	if (!view->elevated->wine_decides || xs->override_redirect) {
+		elevated_raise(view);
+		return;
+	}
+	wl_list_for_each (other, &view->server->views, link) {
+		if (xs->parent && other->elevated == view->elevated && other->scene_tree && xsurface_of(other) == xs->parent) {
+			owner = other;
+		}
+	}
+	stack_place_new(view, owner);
+}
+
 void
 elevated_view_mapped(struct cg_view *view)
 {
@@ -665,7 +839,7 @@ elevated_view_mapped(struct cg_view *view)
 		 * out for the work area, was cut off at the right and bottom. */
 		view->restore = (struct wlr_box){x, y, xs->width, xs->height};
 		elevated_set_maximized(view, true);
-		elevated_raise(view);
+		place_new(view);
 		wlr_log(WLR_INFO, "elevated display :%d: window 0x%x mapped maximised", view->elevated->id,
 			(unsigned) xs->window_id);
 		return;
@@ -683,7 +857,7 @@ elevated_view_mapped(struct cg_view *view)
 		wlr_xwayland_surface_configure(xs, x, y, xs->width, xs->height);
 	}
 	view_move_to(view, x, y);
-	elevated_raise(view);
+	place_new(view);
 	wlr_log(WLR_INFO, "elevated display :%d: window 0x%x mapped at %d,%d %dx%d", view->elevated->id,
 		(unsigned) xs->window_id, x, y, xs->width, xs->height);
 }
@@ -733,7 +907,6 @@ elevated_activate(struct cg_server *server, int id, unsigned long window)
 		if (view->elevated && view->elevated->id == id && xsurface_of(view)->window_id == window) {
 			view_restore(view);
 			seat_set_focus(server->seat, view);
-			elevated_layer_front(server, true);
 			elevated_raise(view);
 			return true;
 		}
@@ -910,7 +1083,10 @@ view_minimize(struct cg_view *view)
 		server->seat->grab_view = NULL;
 	}
 	if (seat_get_focus(server->seat) == view) {
-		elevated_focus_session(server);
+		struct cg_view *next = stack_next(server, view);
+		if (next) {
+			seat_set_focus(server->seat, next);
+		}
 	}
 }
 
@@ -936,7 +1112,13 @@ handle_request_activate(struct wl_listener *listener, void *data)
 	(void) data;
 	if (xv->view.wlr_surface) {
 		view_restore(&xv->view);
+		if (seat_get_focus(xv->view.server->seat) == &xv->view) {
+			elevated_view_focused(&xv->view); /* covered, though it has the keyboard */
+		}
 		seat_set_focus(xv->view.server->seat, &xv->view);
+	} else {
+		/* asked as soon as X had mapped it; its picture is on the way */
+		xv->view.activate_asked = true;
 	}
 }
 
@@ -1011,6 +1193,9 @@ handle_session_request_activate(struct wl_listener *listener, void *data)
 #ifdef SG_MUTANT_NO_SESSION_ACTIVATE
 	return;
 #endif
+	if (elevated_keeps_keyboard(seat_get_focus(xv->view.server->seat))) {
+		return; /* not from an administrator window: the person changes over */
+	}
 	if (xv->view.wlr_surface && !xwayland_view_is_shell_desktop(&xv->view)) {
 		session_x11_activate(xv->view.server, xv->xwayland_surface->window_id);
 	}
