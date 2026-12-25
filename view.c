@@ -359,6 +359,9 @@ view_unmap(struct cg_view *view)
 
 	wl_list_remove(&view->link);
 
+	if (server->lock.before == view) {
+		server->lock.before = NULL;
+	}
 	if (view->server->seat->grab_view == view) {
 		view->server->seat->grab_view = NULL;
 	}
@@ -469,7 +472,14 @@ view_destroy(struct cg_view *view)
 
 	view->impl->destroy(view);
 
-	/* If there is a previous view in the list, focus that. */
+	/* If there is a previous view in the list, focus that -- when nothing
+	 * has the keyboard: a window gone in the background gave it to the most
+	 * recent view, an elevated one if any was open. */
+#ifndef SG_MUTANT_DESTROY_TAKES_FOCUS
+	if (seat_get_focus(server->seat)) {
+		return;
+	}
+#endif
 	bool empty = wl_list_empty(&server->views);
 	if (!empty) {
 		struct cg_view *prev = wl_container_of(server->views.next, prev, link);

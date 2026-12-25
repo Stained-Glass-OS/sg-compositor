@@ -9,6 +9,8 @@
 #   2. LOCK, and a lock screen (its own X server) connects privileged
 #   3. locked: a lock secret must reach the lock screen AND must not reach the
 #      keylogger -- both, so a pass cannot mean the keys were simply dropped
+#   4. unlocked: the keyboard goes back to the window that had it, not to an
+#      administrator's that is open (mutant SG_MUTANT_UNLOCK_TAKES_FOCUS)
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 COMP="${SG_COMPOSITOR_BIN:-$HERE/build/sg-compositor}"
@@ -128,6 +130,11 @@ else fail "locked: a window opened during the lock stole $stolen keystrokes"; fi
 kill "$STEALER" 2>/dev/null
 
 [ "$(ctl UNLOCK)" = "OK unlocked" ] && pass "UNLOCK by the lock account" || fail "UNLOCK refused"
+sleep 1
+
+# 4. Whose the keyboard is afterwards, administrators' windows open.
+. "$HERE/test/keyboard-back.sh"
+keyboard_back "a lock" LOCK UNLOCK
 grep -q 'audit: locked' "$T/comp.log" && pass "lock and unlock are audited" || fail "no audit record"
 
 echo

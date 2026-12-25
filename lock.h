@@ -23,6 +23,7 @@ struct cg_lock {
 	 * and RELEASE -- not UNLOCK -- ends it. A LOCK while secure turns it
 	 * into a real lock, which RELEASE will then not undo. */
 	bool secure;
+	struct cg_view *before; /* had the keyboard when it was locked; NULL: none, or gone */
 	/* sg-compositor: the security screen (Ctrl+Alt+Del): isolated as for a
 	 * lock, watchers told "sas"; SAS <action> ends it (Lock turns it into a
 	 * real lock). */

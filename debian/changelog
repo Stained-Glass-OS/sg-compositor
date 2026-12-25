@@ -1,3 +1,16 @@
+sg-compositor (0.2.0+sg103) unstable; urgency=medium
+
+  * After a lock or a consent prompt the keyboard goes back to the window that had it (ledger
+    i1828). With an administrator window open it went to that one, whatever the person had been
+    typing in, and what they typed next went into it. When the window that had it is gone, the
+    session gets the keyboard. A window that ends in the background no longer hands the keyboard
+    to an open administrator window either.
+  * Gates: rows in test-lock and test-secure (a lock, a prompt, a lock during a prompt, a prompt
+    asked for while locked, a window ended in the background); mutants
+    SG_MUTANT_UNLOCK_TAKES_FOCUS and SG_MUTANT_DESTROY_TAKES_FOCUS.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Fri, 25 Dec 2026 00:30:00 -0800
+
 sg-compositor (0.2.0+sg102) unstable; urgency=medium
 
   * Test only: test-recover-drm loses a frame's completion and refuses frames with a consent prompt

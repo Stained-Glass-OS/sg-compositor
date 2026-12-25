@@ -168,6 +168,14 @@ grep -qx locked "$T/watch.txt" && pass "watchers told 'locked' (lock screen goes
 [ "$(ctl SECURE)" = "ERR locked" ] && pass "no secure prompt over a locked machine" || fail "SECURE allowed while locked"
 [ "$(ctl UNLOCK)" = "OK unlocked" ] && pass "UNLOCK by the lock account" || fail "UNLOCK refused"
 kill "$WPID" 2>/dev/null
+sleep 1
+
+# 5. Whose the keyboard is afterwards, administrators' windows open
+# (mutant SG_MUTANT_UNLOCK_TAKES_FOCUS).
+. "$HERE/test/keyboard-back.sh"
+keyboard_back "a prompt" SECURE RELEASE
+keyboard_back "a lock during a prompt" SECURE+LOCK RELEASE+UNLOCK
+keyboard_back "a prompt asked for while locked" LOCK+SECURE RELEASE+UNLOCK
 grep -q 'audit: secure prompt engaged' "$T/comp.log" && pass "secure prompts are audited" || fail "no audit record"
 
 echo

@@ -560,6 +560,9 @@ elevated_focus_session(struct cg_server *server)
 {
 	struct cg_view *view;
 	wl_list_for_each (view, &server->views, link) {
+		if (view->type == CAGE_XWAYLAND_VIEW && !xwayland_view_should_manage(view)) {
+			continue; /* a menu, a tooltip: takes no keyboard, and it would go nowhere */
+		}
 		if (!view->elevated && !lock_view_is_privileged(&server->lock, view) && view_visible(view)) {
 			seat_set_focus(server->seat, view);
 			return;

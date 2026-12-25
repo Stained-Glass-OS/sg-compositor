@@ -1263,6 +1263,7 @@ isolate(struct cg_lock *lock, const char *event)
 	struct wlr_seat *wlr_seat = server->seat->seat;
 	struct cg_view *view, *lock_view = NULL;
 
+	lock->before = seat_get_focus(server->seat);
 	lock->locked = true;
 	notify_watchers(lock, event);
 
@@ -1350,12 +1351,24 @@ unisolate(struct cg_lock *lock, const char *event)
 	wl_list_for_each (view, &server->views, link) {
 		view_set_visible(view, !view->minimized);
 	}
-	/* Give focus back to the most recent ordinary view. */
+	/* The keyboard goes back to the window that had it; to the session when
+	 * that is gone. It went to the most recent view, and an elevated one,
+	 * open, was always that: after a lock or a consent prompt what the person
+	 * went on typing went into an administrator's window. */
+	view = lock->before;
+	lock->before = NULL;
+#ifdef SG_MUTANT_UNLOCK_TAKES_FOCUS
+	view = NULL;
 	wl_list_for_each (view, &server->views, link) {
 		if (!lock_view_is_privileged(lock, view) && !view->minimized) {
-			seat_set_focus(server->seat, view);
 			break;
 		}
+	}
+#endif
+	if (view && !view->minimized && !lock_view_is_privileged(lock, view)) {
+		seat_set_focus(server->seat, view);
+	} else {
+		elevated_focus_session(server);
 	}
 	magnifier_state_changed(server);
 	capture_border_update_visibility(server);
