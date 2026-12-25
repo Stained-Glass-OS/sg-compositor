@@ -461,6 +461,19 @@ handle_xwayland_associate(struct wl_listener *listener, void *data)
 	wl_signal_add(&xsurface->surface->events.map, &xwayland_view->map);
 	xwayland_view->unmap.notify = handle_xwayland_surface_unmap;
 	wl_signal_add(&xsurface->surface->events.unmap, &xwayland_view->unmap);
+
+	/* The window's first picture can be here before the X server's message
+	 * that says which window it is of. wlroots 0.18 shows a window when its
+	 * surface commits a picture, and this one has: a window that does not
+	 * paint again was never shown (i1829). Both listeners are there by now,
+	 * and wlroots' own map at a later commit does nothing (a surface is
+	 * mapped once until it is unmapped). */
+	if (wlr_surface_has_buffer(xsurface->surface) && !xsurface->surface->mapped) {
+		wlr_log(WLR_INFO, "window 0x%x: its picture was here before its name", (unsigned) xsurface->window_id);
+#ifndef SG_MUTANT_MAP_WAITS_FOR_COMMIT
+		wlr_surface_map(xsurface->surface);
+#endif
+	}
 }
 
 void

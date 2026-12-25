@@ -1,3 +1,15 @@
+sg-compositor (0.2.0+sg104) unstable; urgency=medium
+
+  * An X window is shown when it is mapped (ledger i1829). When its first picture reached the
+    compositor before the X server's message saying which window it was of, wlroots 0.18 showed
+    nothing until the window painted again: a window that paints once stayed missing. Any X
+    window could be hit: a Linux program's, a menu, an administrator program's.
+  * Gate test-mapshown: windows that paint once, menus, an administrator's display, windows opened
+    while locked (hidden, no keyboard) and windows gone at once; it counts how often the late case
+    came up. Mutant SG_MUTANT_MAP_WAITS_FOR_COMMIT.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Fri, 25 Dec 2026 03:00:00 -0800
+
 sg-compositor (0.2.0+sg103) unstable; urgency=medium
 
   * After a lock or a consent prompt the keyboard goes back to the window that had it (ledger

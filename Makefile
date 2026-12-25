@@ -2,7 +2,7 @@
 BUILD ?= build
 SG_SESSION ?= ../sg-session
 
-.PHONY: all build test test-session test-lock test-privileged test-sas test-power test-elevated test-elevmaxmap test-popup test-backdrop clean deb install
+.PHONY: all build test test-session test-lock test-privileged test-sas test-power test-elevated test-mapshown test-elevmaxmap test-popup test-backdrop clean deb install
 
 all: build
 
@@ -18,7 +18,7 @@ install: build
 # The gate is sg-session's own session gate, run with this compositor hosting
 # the session instead of cage. Milestone 1 of ADR 0011 is exactly "that still
 # passes", so the gate is the same one, not a new one.
-test: test-modememory test-recover test-socketguard test-session test-lock test-secure test-secure-dim test-xwindows test-privileged test-sas test-power test-elevated test-elevmaxmap test-popup test-backdrop test-xfloat test-decor test-decorlook test-decorsmooth test-capture test-capborder test-wmreq test-jumpclick test-bigwindow test-desktopfront test-selfmove test-deskcomp test-bgpart test-glassframe test-animbg test-embedfocus test-pen test-keymap test-touchcursor test-unmapcfg test-wlapp test-wtsevents test-sessionend test-onedisplay test-inputconf test-inputprefs test-accessx test-xfsmap test-wlfsout test-shelldesk test-dialogpos test-startblank
+test: test-modememory test-recover test-socketguard test-session test-lock test-secure test-secure-dim test-xwindows test-privileged test-sas test-power test-elevated test-mapshown test-elevmaxmap test-popup test-backdrop test-xfloat test-decor test-decorlook test-decorsmooth test-capture test-capborder test-wmreq test-jumpclick test-bigwindow test-desktopfront test-selfmove test-deskcomp test-bgpart test-glassframe test-animbg test-embedfocus test-pen test-keymap test-touchcursor test-unmapcfg test-wlapp test-wtsevents test-sessionend test-onedisplay test-inputconf test-inputprefs test-accessx test-xfsmap test-wlfsout test-shelldesk test-dialogpos test-startblank
 
 test-session: build
 	@[ -d "$(SG_SESSION)" ] || { echo "sg-session checkout not found at $(SG_SESSION)"; exit 2; }
@@ -119,6 +119,13 @@ test-wtsevents: build
 test-elevated: build
 	@$(MAKE) -C $(SG_SESSION) procagent vkbd >/dev/null
 	@SG_SESSION=$(SG_SESSION) sh test/elevated-gate.sh; rc=$$?; [ $$rc -eq 77 ] && exit 0 || exit $$rc
+
+# Every X window that is mapped is shown, also one that paints only once
+# (i1829). A QA VM only.
+.PHONY: test-mapshown
+test-mapshown: build
+	@$(MAKE) -C $(SG_SESSION) procagent >/dev/null
+	@SG_SESSION=$(SG_SESSION) SG_COMPOSITOR_BIN=$(CURDIR)/$(BUILD)/sg-compositor sh test/mapshown-gate.sh; rc=$$?; [ $$rc -eq 77 ] && exit 0 || exit $$rc
 
 # an elevated window that opens maximised gets the work area (apps13, i0715)
 test-elevmaxmap: build
