@@ -336,6 +336,10 @@ elevated_destroy(struct cg_elevated *e)
 			e->xwayland->xwm = NULL;
 		}
 		wlr_xwayland_destroy(e->xwayland); /* and the shell with it */
+		/* the seat's global goes next, and asks elevated_filter_global()
+		 * about this display while it does: not of a shell just freed */
+		e->xwayland = NULL;
+		e->shell = NULL;
 	} else if (e->shell) {
 		wlr_xwayland_shell_v1_destroy(e->shell);
 	}

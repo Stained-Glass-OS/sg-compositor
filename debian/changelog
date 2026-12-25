@@ -1,3 +1,10 @@
+sg-compositor (0.2.0+sg105) unstable; urgency=medium
+
+  * When an administrator program's display ended, its xwayland_shell was looked at once more after
+    it had been freed (elevated_destroy, found with AddressSanitizer). Nothing was written to it.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Fri, 25 Dec 2026 04:00:00 -0800
+
 sg-compositor (0.2.0+sg104) unstable; urgency=medium
 
   * An X window is shown when it is mapped (ledger i1829). When its first picture reached the
