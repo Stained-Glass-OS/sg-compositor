@@ -76,7 +76,7 @@ enum atom { TOPMOST, OPACITY, FOREGROUND, NATOMS };
 static const char *const atom_names[NATOMS] = {"_SG_TOPMOST", "_NET_WM_WINDOW_OPACITY", "_SG_FOREGROUND"};
 
 /* what is asked of X about a window; each answer is taken when it comes */
-enum query { Q_ATTR, Q_GEOM, Q_BOUNDS, Q_INPUT, Q_TOPMOST, Q_OPACITY, Q_OWNER, Q_CLASS, NQUERIES };
+enum query { Q_ATTR, Q_GEOM, Q_BOUNDS, Q_SHAPED, Q_INPUT, Q_TOPMOST, Q_OPACITY, Q_OWNER, Q_CLASS, NQUERIES };
 
 struct item {
 	struct wl_list link; /* stack.items, bottom to top */
@@ -590,6 +590,7 @@ ask(struct item *it, enum query q)
 							   .sequence
 						 : 0;
 		break;
+	case Q_SHAPED: it->query[q] = stack.shape_event ? xcb_shape_query_extents(stack.c, it->id).sequence : 0; break;
 	case Q_TOPMOST: it->query[q] = ask_property(it->id, stack.atoms[TOPMOST], 1); break;
 	case Q_OPACITY: it->query[q] = ask_property(it->id, stack.atoms[OPACITY], 1); break;
 	case Q_OWNER: it->query[q] = ask_property(it->id, XCB_ATOM_WM_TRANSIENT_FOR, 1); break;
@@ -632,7 +633,11 @@ take_shape(struct item *it, enum query q, xcb_shape_get_rectangles_reply_t *r)
 	if (q == Q_INPUT) {
 		it->no_input = !pixman_region32_not_empty(&shape);
 	} else {
+		/* of a window without a shape these are its bounds as they are
+		 * now, and nothing tells of them again: Q_SHAPED says which */
+#ifdef SG_MUTANT_STACK_BOUNDS_ARE_SHAPE
 		it->shaped = true;
+#endif
 		pixman_region32_copy(&it->shape, &shape);
 	}
 	pixman_region32_fini(&shape);
@@ -658,6 +663,11 @@ take(struct item *it, enum query q, void *reply)
 	}
 	case Q_BOUNDS:
 	case Q_INPUT: take_shape(it, q, reply); break;
+	case Q_SHAPED:
+#ifndef SG_MUTANT_STACK_BOUNDS_ARE_SHAPE
+		it->shaped = ((xcb_shape_query_extents_reply_t *) reply)->bounding_shaped;
+#endif
+		break;
 	default: {
 		xcb_get_property_reply_t *r = reply;
 		int n = xcb_get_property_value_length(r);
@@ -788,6 +798,7 @@ handle_event(xcb_generic_event_t *ev)
 		if ((it = find(e->affected_window))) {
 			if (e->shape_kind == XCB_SHAPE_SK_BOUNDING) {
 				ask(it, Q_BOUNDS);
+				ask(it, Q_SHAPED);
 			}
 			ask(it, Q_INPUT);
 		}

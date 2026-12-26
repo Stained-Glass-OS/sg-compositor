@@ -8,6 +8,8 @@
 #
 # Needs sudo -n to run as $SG_ELEVATED_USER (default sgsystem); 77 = a
 # prerequisite is missing. Starts a compositor: a QA VM only.
+# In a user namespace (unshare -r), which has one account and no sudo, only the
+# pictures and presses of sections 1 and 5b run: they need no second account.
 set -u
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
@@ -15,17 +17,23 @@ COMP="${SG_COMPOSITOR_BIN:-$HERE/build/sg-compositor}"
 SG_SESSION="${SG_SESSION:-$HERE/../sg-session}"
 RUN="${SG_ELEVATED_RUN:-$SG_SESSION/build/sg-elevated-run}"
 VKBD="${SG_VKBD:-$SG_SESSION/build/sg-vkbd}"
-EUSER="${SG_ELEVATED_USER:-sgsystem}"
+ONE=""; [ "$(id -u)" = 0 ] && ! grep -q '4294967295$' /proc/self/uid_map && ONE=1
+# there /tmp/.X11-unix is nobody's, and no X server may start in it: one of its own
+if [ -n "$ONE" ] && [ -z "${SG_OWN_X11:-}" ]; then
+    # shellcheck disable=SC2016
+    exec unshare -m sh -c 'mount -t tmpfs -o mode=1777 tmpfs /tmp/.X11-unix && SG_OWN_X11=1 exec sh "$0"' "$0"
+fi
+if [ -n "$ONE" ]; then EUSER=$(id -un); as_root() { "$@"; }; else EUSER="${SG_ELEVATED_USER:-sgsystem}"; as_root() { sudo -n "$@"; }; fi
 RC=0
 T=$(mktemp -d); chmod 755 "$T"; mkdir -m 1777 "$T/e"
 CPID=""
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 # shellcheck disable=SC2317  # invoked via trap
 cleanup() {
-    sudo -n pkill -u "$EUSER" -f "$T/" 2>/dev/null
+    as_root pkill -u "$EUSER" -f "$T/" 2>/dev/null
     [ -n "$CPID" ] && kill -9 "$CPID" 2>/dev/null
     [ -n "${SG_KEEP:-}" ] && { echo "kept $T"; return; }
-    sudo -n rm -rf "$T" 2>/dev/null || rm -rf "$T"
+    as_root rm -rf "$T" 2>/dev/null || rm -rf "$T"
 }
 trap cleanup EXIT INT TERM
 pass() { echo "PASS  $*"; }
@@ -34,7 +42,7 @@ check() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1: [$2], expected [$3]
 
 for t in Xwayland xwininfo grim convert cc sudo python3 wayland-scanner; do command -v "$t" >/dev/null || { echo "SKIP: $t missing"; exit 77; }; done
 [ -x "$COMP" ] && [ -x "$RUN" ] && [ -x "$VKBD" ] || { echo "SKIP: need the compositor, sg-elevated-run and sg-vkbd"; exit 77; }
-sudo -n -u "$EUSER" true 2>/dev/null || { echo "SKIP: cannot run as $EUSER (sudo -n)"; exit 77; }
+[ -n "$ONE" ] || sudo -n -u "$EUSER" true 2>/dev/null || { echo "SKIP: cannot run as $EUSER (sudo -n)"; exit 77; }
 cc -O2 -o "$T/fx" "$HERE/test/stack-fixture.c" -lX11 -lXext || { echo "SKIP: cannot build the fixture"; exit 77; }
 # shellcheck disable=SC2046
 wayland-scanner client-header "$HERE/test/wlr-virtual-pointer-unstable-v1.xml" "$T/wlr-virtual-pointer-unstable-v1-client-protocol.h" &&
@@ -43,7 +51,7 @@ wayland-scanner client-header "$HERE/test/wlr-virtual-pointer-unstable-v1.xml" "
     || { echo "SKIP: cannot build the virtual pointer"; exit 77; }
 
 W=1280 H=720
-as_e() { sudo -n -u "$EUSER" env "$@"; }
+as_e() { if [ -n "$ONE" ]; then env "$@"; else sudo -n -u "$EUSER" env "$@"; fi; }
 sock() { python3 -c "
 import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect('$T/ctl.sock'); s.sendall(sys.argv[1].encode()+b'\n')
 d=b''
@@ -119,6 +127,57 @@ EOL
     exit 0
 fi
 
+# --- 5b. Sized, moved and shaped after it was created: Wine makes a window small and sizes it then. What is seen at a
+#         point is what gets the press there; FRONT is brought forward again after each press.
+both() { # TEXT X Y WHO
+    see "$1" "$2" "$3" "$4"; click "$2" "$3"; check "  and the press there" "$got" "$4"
+    if [ "$FRONT" = A ]; then activate a A; else do_ s "raise aux"; do_ s "raise S1"; fi; }
+sizes() {
+    do_ s "new S1 350 250 152 34 #ff0000"; sleep 0.5; FRONT=S1; raise S1
+    both "a session window as it was created" 400 260 S1
+    both "beside it the elevated one" 500 350 A
+    do_ s "move S1 350 250 300 200"
+    both "grown: over the elevated window, in its middle" 500 350 S1
+    both "grown: at its far corner" 648 448 S1
+    both "grown: beside it" 320 450 A
+    do_ s "move S1 350 250 100 100"
+    both "shrunk: where it was" 500 400 A
+    both "shrunk: where it is" 440 340 S1
+    do_ s "move S1 550 350 100 100"
+    both "moved: where it was" 400 300 A
+    both "moved: where it is" 600 400 S1
+    do_ s "shape S1 40"
+    both "given a shape: in it" 570 400 S1
+    both "given a shape: beside it" 620 400 A
+    do_ s "move S1 350 250 300 200"
+    both "grown with the shape: in it" 370 400 S1
+    both "grown with the shape: beside it" 500 350 A
+    do_ s "shape S1 none"
+    both "its shape taken away" 500 350 S1
+    do_ s "move S1 330 230 340 240"
+    both "and grown again" 660 460 S1
+    do_ s "move S1 350 250 300 200"
+    # the elevated one, over and under it
+    FRONT=A; activate a A; do_ a "move A 300 200 100 100"
+    both "the elevated window shrunk: where it was" 500 350 S1
+    both "the elevated window shrunk: where it is" 380 280 A
+    do_ a "move A 300 200 400 300"
+    both "the elevated window grown: over the session's" 500 350 A
+    do_ a "move A 200 200 400 300"
+    both "the elevated window moved: where it was" 640 400 S1
+    both "the elevated window moved: where it is" 250 400 A
+    do_ a "shape A 250"
+    both "the elevated window given a shape: in it" 400 350 A
+    do_ a "shape A none"
+    both "its shape taken away" 500 350 A
+    do_ a "move A 300 200 400 300"
+    SEC=$(esock SECURE); sleep 0.4; do_ s "raise S1"; do_ s "move S1 350 250 310 210"; do_ s "move S1 350 250 300 200"; shot
+    none "a consent prompt stays over a window that is sized under it" "$(at 500 350) $(at 320 450)"
+    click 500 350; check "  and no press goes through it" "$got" ""; esock RELEASE >/dev/null; sleep 0.4
+    FRONT=S1; activate a A; raise S1; both "answered: as it was" 500 350 S1
+    do_ s "destroy S1"; activate a A
+}
+
 # --- 1. The picture: over one session window, under another ------------------
 do_ s "new bar 0 680 1280 40 #ffff00 explorer"
 do_ s "new aux 1200 10 20 20 #123456"
@@ -131,6 +190,11 @@ see "and it is still over the one before" 400 300 A
 see "both are partly covered: the elevated one shows beside" 350 450 A
 see "and the desktop where no window is" 1100 600 desk
 order "three windows"
+if [ -n "$ONE" ]; then
+    keys w; do_ s "destroy S1"; do_ s "destroy S2"; sizes
+    kill -0 $CPID 2>/dev/null && pass "the compositor lives" || fail "the compositor died"
+    [ $RC = 0 ] && echo "stack-gate: PASS (one account: pictures and presses only)" || echo "stack-gate: FAIL"; exit $RC
+fi
 
 # --- 2. Clicks, both sides of the edge (S2's left edge is x=500) --------------
 keys w   # the first key of a new keyboard may go with its keymap
@@ -186,6 +250,8 @@ see "a shaped window covers with its shape only" 400 300 A
 see "and there it does" 320 300 S1
 click 400 300; check "a press beside the shape is the elevated window's" "$got" A
 do_ s "destroy S1"
+
+sizes
 do_ s "new glass 0 0 1280 680 #0000ff clicks-through"
 see "a window that lets clicks through does not put the desktop over it" 400 300 A
 do_ s "destroy glass"

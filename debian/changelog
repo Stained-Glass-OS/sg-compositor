@@ -1,3 +1,15 @@
+sg-compositor (0.2.0+sg107) unstable; urgency=medium
+
+  * A session window that was created small and sized afterwards, as Wine makes them, is in front of
+    an administrator window with all of itself, and gets the presses there: Firefox was active and
+    drawn behind Notepad but for a strip of 152x34 pixels. For a window without a shape X gives its
+    size at that moment as one, and that was kept (stack.c); X is asked whether there is a shape.
+  * Gate test-stack: windows grown, shrunk, moved, given a shape and rid of it after they were created,
+    on both sides, the picture and the press at each point; mutant SG_MUTANT_STACK_BOUNDS_ARE_SHAPE.
+    Under unshare -r, with one account, those rows run alone.
+
+ -- Stained Glass OS <ke7oxh@gmail.com>  Fri, 25 Dec 2026 20:51:09 -0800
+
 sg-compositor (0.2.0+sg106) unstable; urgency=medium
 
   * Administrator windows are windows among the person's, as on Windows (GitHub #36, ledger i1823):

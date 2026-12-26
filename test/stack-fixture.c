@@ -113,6 +113,7 @@ static void command(char *s)
 		if (!strcmp(a[0], "raise")) front(w);
 		else if (!strcmp(a[0], "under") && k > 2 && named(a[2])) XConfigureWindow(d, w->id, CWSibling | CWStackMode, &(XWindowChanges){.sibling = named(a[2])->id, .stack_mode = Below});
 		else if (!strcmp(a[0], "move") && k > 5) XMoveResizeWindow(d, w->id, atoi(a[2]), atoi(a[3]), atoi(a[4]), atoi(a[5]));
+		else if (!strcmp(a[0], "shape") && k > 2 && !strcmp(a[2], "none")) XShapeCombineMask(d, w->id, ShapeBounding, 0, 0, None, ShapeSet);
 		else if (!strcmp(a[0], "shape") && k > 2) XShapeCombineRectangles(d, w->id, ShapeBounding, 0, 0, &(XRectangle){0, 0, atoi(a[2]), 4000}, 1, ShapeSet, 0);
 		else if (!strcmp(a[0], "unmap")) XUnmapWindow(d, w->id);
 		else if (!strcmp(a[0], "map")) XMapWindow(d, w->id);
